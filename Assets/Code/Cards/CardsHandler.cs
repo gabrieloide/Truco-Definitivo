@@ -177,6 +177,9 @@ namespace Code.Cards
                 SetLayerRecursively(c, interactableLayer);
             }
 
+            var ownerLocal = GetComponent<PlayerLocal>();
+            bool isOwnHand = ownerLocal == null || ownerLocal.isLocalPlayer;
+
             var physicalCard = c.GetComponent<PhysicalCard3D>();
             if (physicalCard != null)
             {
@@ -184,8 +187,6 @@ namespace Code.Cards
                 // same texture on both sides, so a face-up setup would leak the values
                 // (e.g. the host seeing the client's hand). The real Card still goes
                 // into InitialHand/CardInteraction for server-side game logic.
-                var ownerLocal = GetComponent<PlayerLocal>();
-                bool isOwnHand = ownerLocal == null || ownerLocal.isLocalPlayer;
                 if (isOwnHand)
                     physicalCard.SetupCard(card, value, type, card.dbId);
                 else
@@ -193,16 +194,25 @@ namespace Code.Cards
                 physicalCard.owner = ownerLocal;
             }
 
-            var cardInteraction = c.GetComponent<CardInteraction>();
-            if (cardInteraction == null)
+            if (isOwnHand || Mirror.NetworkServer.active)
             {
-                cardInteraction = c.AddComponent<CardInteraction>();
-            }
+                var cardInteraction = c.GetComponent<CardInteraction>();
+                if (cardInteraction == null)
+                {
+                    cardInteraction = c.AddComponent<CardInteraction>();
+                }
 
-            if (cardInteraction != null)
+                if (cardInteraction != null)
+                {
+                    cardInteraction.Card = card;
+                    cardInteraction.SetRestingPosition(localPos, localRot);
+                }
+            }
+            else
             {
-                cardInteraction.Card = card;
-                cardInteraction.SetRestingPosition(localPos, localRot);
+                // Cartas ocultas de oponentes en clientes puros no necesitan interacción ni collider
+                var col = c.GetComponent<Collider>();
+                if (col != null) col.enabled = false;
             }
 
             // Animar el reparto con JuicyCardAnimator
@@ -226,15 +236,11 @@ namespace Code.Cards
 
             float dealDuration = 0.5f;
 
-            juicyAnimator.AnimateToHand(startWorldPos, localPos, localRot, dealDuration, delay, () =>
-            {
-                if (AudioManager.Instance != null)
-                {
-                    AudioManager.Instance.PlaySFX("card_deal_swoosh");
-                }
-            });
+            // El sonido card_deal_swoosh ya lo dispara JuicyCardAnimator.AnimateToHand al salir del mazo
+            juicyAnimator.AnimateToHand(startWorldPos, localPos, localRot, dealDuration, delay);
 
-            InitialHand.Add(card);
+            if (isOwnHand || Mirror.NetworkServer.active)
+                InitialHand.Add(card);
             Cards.Add(c);
         }
 

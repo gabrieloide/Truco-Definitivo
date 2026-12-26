@@ -569,7 +569,8 @@ namespace Code.GameLogic
             currentTrickStartSeatIndex = currentManoSeatIndex;
             UpdateManoTeamIndex(currentManoSeatIndex);
 
-            // Send each remote client its name + team index
+            // Send each remote client its name + team index and match maxPoints
+            (NetworkManager.singleton as MyNetworkingManager)?.BroadcastMaxPoints(maxPoints);
             foreach (var conn in NetworkServer.connections.Values)
             {
                 if (conn.identity == null || conn is LocalConnectionToClient) continue;
@@ -777,22 +778,33 @@ namespace Code.GameLogic
             int idx = GetTeamIndex(manoTeam);
             if (idx >= 0) _manoTeamIndex = idx + 1;
         }
-        public void HandleTrickResult(GameObject winnerObj)
+        public void HandleTrickResult(GameObject winnerObj, int fallbackTeamIndex = -1, int fallbackSeatIndex = -1)
         {
             int winnerTeam = 0; // Tie
             lastTrickWinnerSeatIndex = -1;
 
+            Team team = null;
             if (winnerObj != null)
             {
                 lastTrickWinnerSeatIndex = SeatManager.Instance.GetPlayerSeatIndex(winnerObj);
                 
                 var pComp = winnerObj.GetComponent<Code.Player.Player>();
                 var npcComp = winnerObj.GetComponent<NPCPlayer>();
-                Team team = pComp != null ? pComp.team : (npcComp != null ? npcComp.team : null);
-                
+                team = pComp != null ? pComp.team : (npcComp != null ? npcComp.team : null);
+            }
+            else if (fallbackTeamIndex >= 0 && fallbackTeamIndex < teams.Count)
+            {
+                // El jugador ganador se desconectó durante los 1.2s de resolución:
+                // usar el equipo capturado al jugar la carta para no convertir la baza en empate.
+                team = teams[fallbackTeamIndex];
+                lastTrickWinnerSeatIndex = fallbackSeatIndex;
+            }
+
+            if (team != null || winnerObj != null)
+            {
                 if (team != null)
                 {
-                    winnerTeam = teams.IndexOf(team) + 1;
+                    winnerTeam = GetTeamIndex(team) + 1;
                     team.roundsWon++;
                 }
 

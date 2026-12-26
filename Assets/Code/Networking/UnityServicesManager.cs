@@ -100,7 +100,22 @@ namespace Code.Networking
                     // Auth profiles only allow [a-zA-Z0-9_-] up to 30 chars; the display
                     // name keeps spaces/accents, only the profile id is sanitized.
                     string profile = System.Text.RegularExpressions.Regex.Replace(playerName, "[^a-zA-Z0-9_-]", "");
-                    if (profile.Length > 30) profile = profile.Substring(0, 30);
+
+                    // Para invitados (sin cuenta logueada), añadir sufijo aleatorio por sesión
+                    // para evitar colisiones de PlayerId entre dos pestañas WebGL con el mismo apodo.
+                    bool isLoggedIn = CloudAuthManager.Instance != null && CloudAuthManager.Instance.IsLoggedIn;
+                    if (!isLoggedIn)
+                    {
+                        string suffix = "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                        int maxPrefix = Mathf.Max(1, 30 - suffix.Length);
+                        if (profile.Length > maxPrefix) profile = profile.Substring(0, maxPrefix);
+                        profile = (string.IsNullOrEmpty(profile) ? "guest" : profile) + suffix;
+                    }
+                    else if (profile.Length > 30)
+                    {
+                        profile = profile.Substring(0, 30);
+                    }
+
                     if (!string.IsNullOrEmpty(profile))
                         options.SetProfile(profile);
                 }

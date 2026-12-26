@@ -115,6 +115,15 @@ namespace Code.GameLogic
             }
         }
 
+        private static void DisableTableCardInteraction(GameObject cardObj)
+        {
+            if (cardObj == null) return;
+            var ci = cardObj.GetComponent<Code.Cards.CardInteraction>();
+            if (ci != null) ci.enabled = false;
+            foreach (var col in cardObj.GetComponentsInChildren<Collider>(true))
+                col.enabled = false;
+        }
+
         // [Server]
         public void SpawnVira3D(Card card, int dealerSeatIndex = -1)
         {
@@ -145,6 +154,7 @@ namespace Code.GameLogic
             Quaternion flatRot = baseRot * Quaternion.Euler(90f, 180f, 0f);
             
             _currentViraObj = Instantiate(card3DPrefab, deckPos, baseRot);
+            DisableTableCardInteraction(_currentViraObj);
             
             var physicalCard = _currentViraObj.GetComponent<Code.Cards.PhysicalCard3D>();
             if (physicalCard != null) physicalCard.SetupCard(card.value, card.suit);
@@ -219,6 +229,7 @@ namespace Code.GameLogic
             Vector3 startPos = customStartPos.HasValue ? customStartPos.Value : player.transform.position + Vector3.up * 1.5f;
             
             GameObject cardObj = Instantiate(card3DPrefab, startPos, player.transform.rotation);
+            DisableTableCardInteraction(cardObj);
             
             var physicalCard = cardObj.GetComponent<Code.Cards.PhysicalCard3D>();
             if (physicalCard != null)
@@ -481,6 +492,12 @@ namespace Code.GameLogic
                 card.realValue = -1;
             }
 
+            // Capturar silla y equipo de forma autoritativa mientras el GameObject está vivo
+            // (si el jugador se desconecta durante los 1.2s de resolución, Mirror destruye ownerObj).
+            card.ownerObj = player;
+            card.ownerSeatIndex = SeatManager.Instance != null ? SeatManager.Instance.GetPlayerSeatIndex(player) : -1;
+            card.ownerTeamIndex = ResolveLiveTeamIndex(player);
+
             CardsInTable.Add(card);
             bool isMega = CheckIsMegaSlam(card);
             if (isMega) Debug.Log($"[TableManager] ¡MEGA SLAM A LA MESA! {card.value} de {card.suit} (RealValue={card.realValue})");
@@ -535,20 +552,27 @@ namespace Code.GameLogic
             return card.ownerObj.name;
         }
 
+        private static int ResolveLiveTeamIndex(GameObject playerObj)
+        {
+            if (playerObj == null || GameManager.Instance == null) return -1;
+
+            var pComp = playerObj.GetComponent<Code.Player.Player>();
+            if (pComp != null && pComp.team != null) return GameManager.Instance.GetTeamIndex(pComp.team);
+
+            var npc = playerObj.GetComponent<Code.Player.NPCPlayer>();
+            if (npc != null && npc.team != null) return GameManager.Instance.GetTeamIndex(npc.team);
+
+            return -1;
+        }
+
         /// <summary>Índice de equipo (0/1) del dueño de la carta, o -1 si no se puede
         /// resolver. Comparar por índice y no por nombre evita que dos dueños
         /// desconocidos ("Unknown Team") pasen por compañeros.</summary>
         private int GetTeamIndexOf(Card card)
         {
-            if (card == null || card.ownerObj == null || GameManager.Instance == null) return -1;
-
-            var pComp = card.ownerObj.GetComponent<Code.Player.Player>();
-            if (pComp != null && pComp.team != null) return GameManager.Instance.GetTeamIndex(pComp.team);
-
-            var npc = card.ownerObj.GetComponent<Code.Player.NPCPlayer>();
-            if (npc != null && npc.team != null) return GameManager.Instance.GetTeamIndex(npc.team);
-
-            return -1;
+            if (card == null) return -1;
+            if (card.ownerTeamIndex >= 0) return card.ownerTeamIndex;
+            return ResolveLiveTeamIndex(card.ownerObj);
         }
 
         private string GetTeamName(Card card)
@@ -618,7 +642,7 @@ namespace Code.GameLogic
 
             Card winningCard = highestCards[0];
             
-            GameManager.Instance.HandleTrickResult(winningCard.ownerObj);
+            GameManager.Instance.HandleTrickResult(winningCard.ownerObj, winningCard.ownerTeamIndex, winningCard.ownerSeatIndex);
 
             RpcHighestCard(winningCard, null);
             OnTrickEvaluated?.Invoke();

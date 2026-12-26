@@ -58,6 +58,11 @@ namespace Code.Cards
         private void OnDestroy()
         {
             KillAllTweens();
+            if (_cardMaterial != null && GetComponent<PhysicalCard3D>() == null)
+            {
+                Destroy(_cardMaterial);
+                _cardMaterial = null;
+            }
         }
 
         private void KillAllTweens()

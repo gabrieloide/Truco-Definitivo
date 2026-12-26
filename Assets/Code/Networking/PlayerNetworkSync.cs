@@ -56,10 +56,33 @@ namespace Code.Networking
 
         private void HandleSceneLoaded(UnityEngine.SceneManagement.Scene scene, UnityEngine.SceneManagement.LoadSceneMode mode)
         {
-            if (scene.name == "GameScene" && !NetworkServer.active && seatIndex >= 0)
+            if (scene.name == "GameScene" && !NetworkServer.active)
             {
-                ApplySeatOnClient(seatIndex);
+                if (seatIndex >= 0)
+                    ApplySeatOnClient(seatIndex);
+                if (isLocalPlayer)
+                    StartCoroutine(NotifyGameSceneReadyWhenChairsExist());
             }
+        }
+
+        private System.Collections.IEnumerator NotifyGameSceneReadyWhenChairsExist()
+        {
+            float deadline = Time.time + 10f;
+            while (Time.time < deadline && (SeatManager.Instance == null || SeatManager.Instance.allChairs.Count == 0 || GameManager.Instance == null))
+                yield return null;
+
+            if (isLocalPlayer && !NetworkServer.active && NetworkClient.ready)
+                CmdNotifyGameSceneReady();
+        }
+
+        [Command]
+        public void CmdNotifyGameSceneReady()
+        {
+            if (!isServer) return;
+            if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != "GameScene") return;
+
+            var netMgr = NetworkManager.singleton as MyNetworkingManager;
+            netMgr?.CheckAndHandleReconnectingPlayer(connectionToClient, this, playerId, playerName);
         }
 
         public override void OnStartClient()
@@ -188,6 +211,14 @@ namespace Code.Networking
                 if (canPlay)
                     PlayerHUD.Instance?.NotifyEventLocal("¡TU TURNO!", 2.2f);
             }
+        }
+
+        [ClientRpc]
+        public void RpcSyncMaxPoints(int maxPoints)
+        {
+            if (NetworkServer.active) return;
+            if (GameManager.Instance != null && maxPoints > 0)
+                GameManager.Instance.maxPoints = maxPoints;
         }
 
         [ClientRpc]
@@ -536,14 +567,55 @@ namespace Code.Networking
         public void TargetSyncCardOnTable(NetworkConnectionToClient target, int cardDbId, int cardValue, string cardSuit, int cardSeatIndex, bool isBurned)
         {
             if (NetworkServer.active) return;
-            if (TableManager.Instance == null || SeatManager.Instance == null) return;
-            if (cardSeatIndex < 0 || cardSeatIndex >= SeatManager.Instance.allChairs.Count) return;
+            StartCoroutine(SyncCardOnTableWhenReady(cardDbId, cardValue, cardSuit, cardSeatIndex, isBurned));
+        }
 
-            var card = new Card { dbId = cardDbId, value = cardValue, suit = cardSuit, isBurned = isBurned };
-            var chair = SeatManager.Instance.allChairs[cardSeatIndex];
-            if (chair?.occupant != null)
+        private System.Collections.IEnumerator SyncCardOnTableWhenReady(int cardDbId, int cardValue, string cardSuit, int cardSeatIndex, bool isBurned)
+        {
+            float deadline = Time.time + 5f;
+            while (Time.time < deadline)
             {
-                TableManager.Instance.SpawnCard3D(card, chair.occupant);
+                if (TableManager.Instance != null && SeatManager.Instance != null &&
+                    cardSeatIndex >= 0 && cardSeatIndex < SeatManager.Instance.allChairs.Count &&
+                    SeatManager.Instance.allChairs[cardSeatIndex]?.occupant != null)
+                {
+                    var card = new Card { dbId = cardDbId, value = cardValue, suit = cardSuit, isBurned = isBurned };
+                    TableManager.Instance.SpawnCard3D(card, SeatManager.Instance.allChairs[cardSeatIndex].occupant);
+                    yield break;
+                }
+                yield return null;
+            }
+        }
+
+        /// <summary>Server→this client: renderiza los dorsos de las cartas que aún tienen los demás jugadores al reconectar.</summary>
+        [TargetRpc]
+        public void TargetSyncOpponentHiddenCards(NetworkConnectionToClient target, int opponentSeatIndex, int cardCount)
+        {
+            if (NetworkServer.active) return;
+            StartCoroutine(SyncOpponentHiddenCardsWhenReady(opponentSeatIndex, cardCount));
+        }
+
+        private System.Collections.IEnumerator SyncOpponentHiddenCardsWhenReady(int opponentSeatIndex, int cardCount)
+        {
+            float deadline = Time.time + 5f;
+            while (Time.time < deadline)
+            {
+                if (SeatManager.Instance != null && opponentSeatIndex >= 0 && opponentSeatIndex < SeatManager.Instance.allChairs.Count)
+                {
+                    var occ = SeatManager.Instance.allChairs[opponentSeatIndex]?.occupant;
+                    if (occ != null)
+                    {
+                        var ch = occ.GetComponent<CardsHandler>();
+                        if (ch != null)
+                        {
+                            ch.ClearCards();
+                            for (int i = 0; i < cardCount; i++)
+                                ch.ReceiveSingleCard(new Card { value = 0, suit = "", dbId = -1 });
+                        }
+                        yield break;
+                    }
+                }
+                yield return null;
             }
         }
 

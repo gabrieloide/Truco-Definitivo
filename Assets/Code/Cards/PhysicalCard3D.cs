@@ -18,6 +18,39 @@ namespace Code.Cards
         public Card cardReference;
         public JuicyCardAnimator animator { get; private set; }
 
+        private static CardDatabase _cachedDatabase;
+        private Material _instancedMaterial;
+        private bool _visualsInitialized;
+
+        private static CardDatabase GetDatabase()
+        {
+            if (_cachedDatabase == null)
+            {
+                _cachedDatabase = Resources.Load<CardDatabase>("CardDatabase");
+                if (_cachedDatabase != null) _cachedDatabase.Initialize();
+            }
+            return _cachedDatabase;
+        }
+
+        private Material GetOrCreateCardMaterial()
+        {
+            if (cardMeshRenderer == null) return null;
+            if (_instancedMaterial == null)
+            {
+                _instancedMaterial = cardMeshRenderer.material;
+            }
+            return _instancedMaterial;
+        }
+
+        private void OnDestroy()
+        {
+            if (_instancedMaterial != null)
+            {
+                Destroy(_instancedMaterial);
+                _instancedMaterial = null;
+            }
+        }
+
         private void Awake()
         {
             animator = GetComponent<JuicyCardAnimator>();
@@ -59,59 +92,48 @@ namespace Code.Cards
             }
         }
 
-        private void OnCardDataChanged(int oldVal, int newVal) { UpdateVisuals(); }
-        private void OnCardDataChanged(string oldVal, string newVal) { UpdateVisuals(); }
-
         private void Start()
         {
-            UpdateVisuals();
+            if (!_visualsInitialized)
+                UpdateVisuals();
         }
 
         private void UpdateVisuals()
         {
-            var db = Resources.Load<Code.Cards.CardDatabase>("CardDatabase");
+            _visualsInitialized = true;
+            var db = GetDatabase();
             if (db != null)
             {
-                db.Initialize();
                 var allCards = db.GetAllCards();
 
                 if (string.IsNullOrEmpty(cardSuit) || cardValue == 0)
                 {
-                    Debug.Log($"[PhysicalCard3D] Mostrando reverso de la carta (suit='{cardSuit}', value={cardValue})");
                     ShowCardBack(allCards);
                     return;
                 }
-
-                Debug.Log($"[PhysicalCard3D] Iniciando UpdateVisuals para {cardValue} de {cardSuit}");
 
                 // Buscar por valor y palo para que sea 100% robusto y no dependa de IDs
                 var data = allCards.FirstOrDefault(c => c.suit.ToString() == cardSuit && c.value == cardValue);
                 if (data != null)
                 {
-                    Debug.Log($"[PhysicalCard3D] Encontrado CardData para {cardValue} de {cardSuit}. cardSprite: {(data.cardSprite != null ? data.cardSprite.name : "NULL")}");
-                    
                     if (data.cardSprite != null)
                     {
                         // Opción A: Si usa SpriteRenderer
                         if (cardImageRenderer != null)
                         {
                             cardImageRenderer.sprite = data.cardSprite;
-                            Debug.Log("[PhysicalCard3D] Asignado sprite a cardImageRenderer");
                         }
 
                         // Opción B: Si prefiere usar un Material (MeshRenderer)
-                        if (cardMeshRenderer != null)
+                        Material mat = GetOrCreateCardMaterial();
+                        if (mat != null)
                         {
-                            Material mat = cardMeshRenderer.material; // Esto crea una instancia del material
-                            Debug.Log($"[PhysicalCard3D] Obtenido material de cardMeshRenderer: {mat.name}, shader: {mat.shader.name}");
-
                             Rect spriteRect = data.cardSprite.rect;
                             float texWidth = data.cardSprite.texture.width;
                             float texHeight = data.cardSprite.texture.height;
 
                             Vector2 scale = new Vector2(spriteRect.width / texWidth, spriteRect.height / texHeight);
                             Vector2 offset = new Vector2(spriteRect.x / texWidth, spriteRect.y / texHeight);
-                            Debug.Log($"[PhysicalCard3D] SpriteRect: {spriteRect}, Texture: {texWidth}x{texHeight}, Scale: {scale}, Offset: {offset}");
 
                             // Intentamos asignar a todas las propiedades de textura comunes (incluido MK Toon)
                             string[] targetProperties = { "_BaseMap", "_MainTex", "_AlbedoMap", "_AlbedoTex", "_BaseColorMap", "_Albedo" };
@@ -124,7 +146,6 @@ namespace Code.Cards
                                     mat.SetTextureScale(prop, scale);
                                     mat.SetTextureOffset(prop, offset);
                                     textureAssigned = true;
-                                    Debug.Log($"[PhysicalCard3D] Asignada textura a propiedad {prop} (Escala: {scale}, Offset: {offset})");
                                 }
                             }
 
@@ -132,12 +153,6 @@ namespace Code.Cards
                             {
                                 // Para MK Toon, es necesario habilitar explícitamente el keyword de albedo map
                                 mat.EnableKeyword("_MK_ALBEDO_MAP");
-                                bool keywordEnabled = mat.IsKeywordEnabled("_MK_ALBEDO_MAP");
-                                Debug.Log($"[PhysicalCard3D] Habilitado keyword _MK_ALBEDO_MAP. Estado activo: {keywordEnabled}");
-                            }
-                            else
-                            {
-                                Debug.LogWarning("[PhysicalCard3D] No se encontró ninguna propiedad de textura conocida en el material.");
                             }
 
                             // Limpiamos los tintes de color en las propiedades de color comunes
@@ -147,7 +162,6 @@ namespace Code.Cards
                                 if (mat.HasProperty(prop))
                                 {
                                     mat.SetColor(prop, Color.white);
-                                    Debug.Log($"[PhysicalCard3D] Limpiado tinte de color en {prop} a blanco");
                                 }
                             }
                         }
@@ -172,9 +186,9 @@ namespace Code.Cards
         {
             if (allCards != null && allCards.Count > 0 && allCards[0].cardSprite != null)
             {
-                if (cardMeshRenderer != null)
+                Material mat = GetOrCreateCardMaterial();
+                if (mat != null)
                 {
-                    Material mat = cardMeshRenderer.material;
                     Texture2D tex = allCards[0].cardSprite.texture;
 
                     // El reverso con diseño (Back_1) está en la posición x: 80, y: 0, w: 80, h: 122 en un sheet de 960x610

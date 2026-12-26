@@ -20,6 +20,9 @@ namespace Code.Player
         public bool isMyTurn = false;
         public bool haveFlower = false;
 
+        private Coroutine _turnCoroutine;
+        private Coroutine _respondCoroutine;
+
         public void ClearCards()
         {
             hand.Clear();
@@ -28,6 +31,8 @@ namespace Code.Player
             isMyTurn = false;
             if (_turnCoroutine != null) StopCoroutine(_turnCoroutine);
             _turnCoroutine = null;
+            if (_respondCoroutine != null) StopCoroutine(_respondCoroutine);
+            _respondCoroutine = null;
             foreach (var v in _visualCards) if (v != null) Destroy(v);
             _visualCards.Clear();
         }
@@ -83,13 +88,7 @@ namespace Code.Player
                 startWorldPos = parent.position;
             }
 
-            juicyAnimator.AnimateToHand(startWorldPos, localPos, localRot, 0.5f, 0f, () =>
-            {
-                if (Code.Scripts.Audio.AudioManager.Instance != null)
-                {
-                    Code.Scripts.Audio.AudioManager.Instance.PlaySFX("card_deal_swoosh");
-                }
-            });
+            juicyAnimator.AnimateToHand(startWorldPos, localPos, localRot, 0.5f, 0f);
         }
 
         public void ReceiveCards(List<Card> cards)
@@ -101,8 +100,6 @@ namespace Code.Player
             }
         }
 
-        private Coroutine _turnCoroutine;
-
         public void StartTurn()
         {
             if (_turnCoroutine != null) StopCoroutine(_turnCoroutine);
@@ -113,14 +110,21 @@ namespace Code.Player
         private IEnumerator NPCLifeCycle()
         {
             yield return new WaitForSeconds(Random.Range(0.5f, 1.5f));
+            if (GameManager.Instance == null || DeckCreator.Instance == null || GameManager.Instance.isHandResolved)
+                yield break;
 
             bool announcementOccurred = false;
 
             if (GameManager.Instance.isAnnouncementPending)
             {
                 announcementOccurred = true;
-                while (GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
+                while (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
             }
+
+            if (GameManager.Instance == null || DeckCreator.Instance == null || GameManager.Instance.isHandResolved)
+                yield break;
+
+            var am = FindAnyObjectByType<AnnouncementManager>();
 
             // 1. Canto en primera ronda
             if (GameManager.Instance.round == 0)
@@ -130,22 +134,24 @@ namespace Code.Player
                 {
                     Announce(AnnounceState.ALey);
                     announcementOccurred = true;
-                    while (GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
+                    while (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
                 }
                 else if (NPCDecisionMaker.ShouldAnnounceEnvido(hand, vira))
                 {
-                    var humanPlayer = FindAnyObjectByType<PlayerLocal>();
-                    bool humanHasFlor = humanPlayer != null && humanPlayer.player != null && humanPlayer.player.haveFlower;
-                    bool anyNpcHasFlor = FindObjectsByType<NPCPlayer>(FindObjectsSortMode.None)
-                        .Any(n => n.haveFlower);
-                    if (!humanHasFlor && !anyNpcHasFlor)
+                    // Solo evitar Envido si ya se cantó Flor/A Ley en la mesa (sin leer manos ocultas)
+                    bool florAlreadySung = am != null && (am.WasAnnouncementCalledThisHand(AnnounceState.Flor)
+                        || am.WasAnnouncementCalledThisHand(AnnounceState.ALey));
+                    if (!florAlreadySung)
                     {
                         Announce(AnnounceState.Envido);
                         announcementOccurred = true;
-                        while (GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
+                        while (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
                     }
                 }
             }
+
+            if (GameManager.Instance == null || DeckCreator.Instance == null || GameManager.Instance.isHandResolved)
+                yield break;
 
             // 2. Truco
             var trucoAnnounce = FindAnyObjectByType<Code.GameLogic.Announcement.TrucoAnnouncement>();
@@ -154,13 +160,13 @@ namespace Code.Player
             {
                 Announce(AnnounceState.Truco);
                 announcementOccurred = true;
-                while (GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
+                while (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
             }
 
-            if (GameManager.Instance.isAnnouncementPending)
+            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending)
             {
                 announcementOccurred = true;
-                while (GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
+                while (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) yield return new WaitForSeconds(0.5f);
             }
 
             if (announcementOccurred)
@@ -169,7 +175,8 @@ namespace Code.Player
             }
 
             // 3. Jugar carta
-            if (isMyTurn) yield return PlayCard();
+            if (isMyTurn && GameManager.Instance != null && !GameManager.Instance.isHandResolved)
+                yield return PlayCard();
         }
 
         private void Announce(AnnounceState state)
@@ -180,7 +187,8 @@ namespace Code.Player
 
         public void HandleOpponentAnnounce(AnnounceState state, GameObject opponent)
         {
-            StartCoroutine(RespondToAnnounce(state));
+            if (_respondCoroutine != null) StopCoroutine(_respondCoroutine);
+            _respondCoroutine = StartCoroutine(RespondToAnnounce(state));
         }
 
         private IEnumerator RespondToAnnounce(AnnounceState state)
@@ -188,22 +196,28 @@ namespace Code.Player
             // Si es un canto informativo (Flor o A Ley), no hay "Quiero/No Quiero"
             if (state == AnnounceState.ALey || state == AnnounceState.Flor)
             {
+                _respondCoroutine = null;
                 yield break;
             }
 
             yield return new WaitForSeconds(Random.Range(1f, 2.5f));
+            _respondCoroutine = null;
+
+            if (GameManager.Instance == null || DeckCreator.Instance == null || GameManager.Instance.isHandResolved)
+                yield break;
 
             var vira = DeckCreator.Instance.cardVira;
             var am = FindAnyObjectByType<AnnouncementManager>();
+            if (am == null) yield break;
 
-            if (state == AnnounceState.Envido && NPCDecisionMaker.ShouldAnnounceFlor(hand, vira))
+            if (state == AnnounceState.Envido && NPCDecisionMaker.ShouldAnnounceFlor(hand, vira)
+                && !am.WasAnnouncementCalledThisHand(AnnounceState.ALey))
             {
-                if (am != null) am.ReceiveAnnounceFromNPC(AnnounceState.ALey, gameObject);
+                am.ReceiveAnnounceFromNPC(AnnounceState.ALey, gameObject);
                 yield break;
             }
 
-            if (state == AnnounceState.Truco && GameManager.Instance != null && GameManager.Instance.round == 0
-                && am != null
+            if (state == AnnounceState.Truco && GameManager.Instance.round == 0
                 && !am.WasAnnouncementCalledThisHand(AnnounceState.Envido)
                 && !am.WasAnnouncementCalledThisHand(AnnounceState.Flor)
                 && !am.WasAnnouncementCalledThisHand(AnnounceState.ALey)
@@ -216,11 +230,11 @@ namespace Code.Player
             bool accept = NPCDecisionMaker.ShouldAcceptAnnounce(state.ToString(), hand, vira);
             if (accept)
             {
-                if (am != null) am.AcceptFromNPC(gameObject);
+                am.AcceptFromNPC(gameObject);
             }
             else
             {
-                if (am != null) am.DeclineFromNPC(gameObject);
+                am.DeclineFromNPC(gameObject);
             }
         }
 
@@ -229,6 +243,8 @@ namespace Code.Player
             isMyTurn = false;
             if (_turnCoroutine != null) StopCoroutine(_turnCoroutine);
             _turnCoroutine = null;
+            if (_respondCoroutine != null) StopCoroutine(_respondCoroutine);
+            _respondCoroutine = null;
         }
 
         private IEnumerator PlayCard()

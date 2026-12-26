@@ -142,6 +142,8 @@ namespace Code.GameLogic
     {
         public PlayerLocal cardOwner;
         public GameObject ownerObj;
+        public int ownerTeamIndex = -1;
+        public int ownerSeatIndex = -1;
         public string suit;
         public int value;
         public int realValue;

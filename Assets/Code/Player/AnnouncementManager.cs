@@ -382,22 +382,9 @@ namespace Code.Player
                 var netSync = localP != null ? localP.GetComponent<PlayerNetworkSync>() : null;
                 netSync?.CmdSendAnnouncement((int)targetState);
 
-                // Marca local optimista para que el botón se oculte ya; se limpia cada
-                // mano con RpcResetAnnouncements y el truco se re-sincroniza al aceptarse.
-                _announcementsCalledThisHand[targetState] = true;
-
-                if (targetState == AnnounceState.Flor) _localFlorSung = true;
-
-                // Envido con flor en mano = quemar la flor. El server hace lo propio con
-                // su copia (BurnFlor); acá solo se refleja para los botones del HUD.
-                if (targetState == AnnounceState.Envido && localP != null
-                    && localP.player != null && localP.player.haveFlower)
-                {
-                    localP.player.haveFlower = false;
-                    localP.player.florBurned = true;
-                }
-
-                // Si la flor respondía a un envido, cerrar la barra de respuesta local.
+                // No marcar _announcementsCalledThisHand ni quemar flor de forma optimista:
+                // el servidor confirmará vía RpcAnnouncementCalled, evitando que un canto
+                // rechazado por concurrencia en 2v2 deje el botón bloqueado toda la mano.
                 if (isFlorOverEnvido && PlayerHUD.Instance != null)
                     PlayerHUD.Instance.ShowResponseButtons(false);
                 return;
@@ -405,11 +392,12 @@ namespace Code.Player
 
             if (targetState == AnnounceState.Envido)
             {
-                // La flor propia ya no bloquea el envido: cantarlo la QUEMA (ver abajo).
-                bool anyNpcHasFlor = GameManager.Instance != null && GameManager.Instance.npcs.Any(n => n.haveFlower);
-                bool florAlreadySung = WasAnnouncementCalledThisHand(AnnounceState.Flor);
+                // Solo bloquear Envido si ya se cantó Flor/A Ley en esta mano (no leer la mano
+                // oculta de los NPCs antes de que canten Flor).
+                bool florAlreadySung = WasAnnouncementCalledThisHand(AnnounceState.Flor)
+                    || WasAnnouncementCalledThisHand(AnnounceState.ALey);
 
-                if (anyNpcHasFlor || florAlreadySung)
+                if (florAlreadySung)
                 {
                     if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent("FLOR EN JUEGO (SIN ENVIDO)", 2.5f);
                     return;
@@ -430,10 +418,10 @@ namespace Code.Player
 
             if (targetState == AnnounceState.Truco)
             {
-                int myTeamIndex = (playerLocal != null && playerLocal.player != null && playerLocal.player.team != null) 
-                    ? (GameManager.Instance.teams.IndexOf(playerLocal.player.team) + 1) : 0;
+                int myTeamIndex = (playerLocal != null && playerLocal.player != null && playerLocal.player.team != null && GameManager.Instance != null) 
+                    ? (GameManager.Instance.GetTeamIndex(playerLocal.player.team) + 1) : 0;
 
-                if (GameManager.Instance.lastTrucoTeamIndex != 0 && GameManager.Instance.lastTrucoTeamIndex == myTeamIndex)
+                if (GameManager.Instance != null && GameManager.Instance.lastTrucoTeamIndex != 0 && GameManager.Instance.lastTrucoTeamIndex == myTeamIndex)
                 {
                     if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent("TU EQUIPO TIENE EL TRUCO", 2.2f);
                     return;
@@ -457,8 +445,8 @@ namespace Code.Player
             if (targetState == AnnounceState.Flor || targetState == AnnounceState.ALey)
             {
                 _localFlorSung = true;
-                if (playerLocal != null && playerLocal.player != null)
-                    _florSingers.Add(playerLocal.player.playerName);
+                if (playerLocal != null)
+                    _florSingers.Add(GetFlorSingerKey(playerLocal.gameObject, playerLocal.player?.playerName));
             }
             else if (targetState == AnnounceState.Envido && playerLocal != null
                      && playerLocal.player != null && playerLocal.player.haveFlower)
@@ -467,6 +455,16 @@ namespace Code.Player
             }
 
             StartCoroutine(SendAnnounceCoroutine(targetState, playerLocal));
+        }
+
+        private static string GetFlorSingerKey(GameObject obj, string fallbackName)
+        {
+            if (obj != null && SeatManager.Instance != null)
+            {
+                int seat = SeatManager.Instance.GetPlayerSeatIndex(obj);
+                if (seat >= 0) return $"seat_{seat}";
+            }
+            return !string.IsNullOrEmpty(fallbackName) ? fallbackName : (obj != null ? obj.name : "unknown");
         }
 
         private System.Collections.IEnumerator SendAnnounceCoroutine(AnnounceState targetState, PlayerLocal playerLocal)
@@ -529,13 +527,17 @@ namespace Code.Player
             if (targetState != AnnounceState.ALey && targetState != AnnounceState.Flor)
             {
                 GameManager.Instance.isAnnouncementPending = true;
-                if (playerLocal != null) playerLocal.player.canPlayCard = false;
+                if (playerLocal != null && playerLocal.player != null) playerLocal.player.canPlayCard = false;
             }
             else
             {
-                // Para A Ley y Flor, permitimos seguir jugando inmediatamente
+                // Para A Ley y Flor, no habilitar canPlayCard fuera de turno (ej. al responder Flor sobre Envido)
                 GameManager.Instance.isAnnouncementPending = false;
-                if (playerLocal != null) playerLocal.player.canPlayCard = true;
+                if (playerLocal != null && playerLocal.player != null && SeatManager.Instance != null)
+                {
+                    int mySeat = SeatManager.Instance.GetPlayerSeatIndex(playerLocal.gameObject);
+                    playerLocal.player.canPlayCard = (mySeat >= 0 && mySeat == GameManager.Instance.currentPlayerTurn);
+                }
             }
             
             RpcAnnounceToAllClients();
@@ -631,10 +633,11 @@ namespace Code.Player
                 return;
 
             // Flor: validación autoritativa contra la mano repartida (haveFlower solo
-            // existe en la máquina del dueño) y un solo canto de flor por jugador.
+            // existe en la máquina del dueño) y un solo canto de flor por jugador (por silla).
             string announcerName = plCaller?.player?.playerName ?? playerObj.name;
+            string florKey = GetFlorSingerKey(playerObj, announcerName);
             if ((state == AnnounceState.Flor || state == AnnounceState.ALey)
-                && (!PlayerHandHasFlor(playerObj) || _florSingers.Contains(announcerName)))
+                && (!PlayerHandHasFlor(playerObj) || _florSingers.Contains(florKey)))
                 return;
 
             if (state != AnnounceState.None && WasAnnouncementCalledThisHand(state))
@@ -675,7 +678,7 @@ namespace Code.Player
 
             if (state == AnnounceState.Flor || state == AnnounceState.ALey)
             {
-                _florSingers.Add(announcerName);
+                _florSingers.Add(florKey);
             }
             else if (state == AnnounceState.Envido && PlayerHandHasFlor(playerObj))
             {
@@ -698,7 +701,7 @@ namespace Code.Player
             {
                 var npcComp = npcObj != null ? npcObj.GetComponent<NPCPlayer>() : null;
                 string name = npcComp != null && !string.IsNullOrEmpty(npcComp.playerName) ? npcComp.playerName : npcObj.name;
-                _florSingers.Add(name);
+                _florSingers.Add(GetFlorSingerKey(npcObj, name));
             }
             StartCoroutine(ReceiveAnnounceFromNPCCoroutine(state, npcObj));
         }

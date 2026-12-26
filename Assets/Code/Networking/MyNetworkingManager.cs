@@ -312,6 +312,12 @@ public class MyNetworkingManager : NetworkManager
         return fallback;
     }
 
+    /// <summary>Broadcasts match max points (12 or 24) to all clients.</summary>
+    public void BroadcastMaxPoints(int maxPoints)
+    {
+        AnyPlayerSync()?.RpcSyncMaxPoints(maxPoints);
+    }
+
     /// <summary>Broadcasts score + rounds to all clients.</summary>
     public void BroadcastScores(int s1, int s2, int r1, int r2)
     {
@@ -628,10 +634,11 @@ public class MyNetworkingManager : NetworkManager
             gameMgr.AddPlayerToServer(playerLocal);
         }
 
-        // 4. Enviar info de equipo y mano al cliente reconectado
+        // 4. Enviar info de equipo, maxPoints y mano al cliente reconectado
         string t1Name = gameMgr.teams.Count > 0 ? gameMgr.teams[0].teamName : "";
         string t2Name = gameMgr.teams.Count > 1 ? gameMgr.teams[1].teamName : "";
         netSync.TargetSyncPlayerInfo(conn, session.playerName, Mathf.Clamp(session.teamIndex, 0, 1), t1Name, t2Name);
+        BroadcastMaxPoints(gameMgr.maxPoints);
 
         var cardDataList = session.cardsInHand.Select(c => CardNetData.From(c)).ToList();
         netSync.TargetReceiveHand(conn, cardDataList);
@@ -639,6 +646,20 @@ public class MyNetworkingManager : NetworkManager
         for (int i = 0; i < session.cardsInHand.Count; i++)
         {
             netSync.RpcDealHiddenCard();
+        }
+
+        // Sincronizar al cliente reconectado los dorsos de las cartas que aún tienen los demás jugadores
+        for (int s = 0; s < seatMgr.allChairs.Count; s++)
+        {
+            if (s == session.seatIndex) continue;
+            var otherOccupant = seatMgr.allChairs[s]?.occupant;
+            if (otherOccupant == null) continue;
+            var otherCh = otherOccupant.GetComponent<Code.Cards.CardsHandler>();
+            int remaining = otherCh != null ? otherCh.GetCurrentCardsInHand().Count : 0;
+            if (remaining > 0)
+            {
+                netSync.TargetSyncOpponentHiddenCards(conn, s, remaining);
+            }
         }
 
         // 5. Sincronizar estado completo
