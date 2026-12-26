@@ -171,6 +171,8 @@ namespace Code.Player
             // botones): sin esto, "truco ya cantado" persiste entre manos en el cliente.
             if (NetworkServer.active)
                 (NetworkManager.singleton as MyNetworkingManager)?.BroadcastResetAnnouncements();
+
+            BroadcastCurrentHandStatus();
         }
 
         /// <summary>Client-side: the server says this announcement was sung this hand.
@@ -302,7 +304,11 @@ namespace Code.Player
             }
 
             var netSync = occupant.GetComponent<PlayerNetworkSync>();
-            if (NetworkServer.active && netSync != null && ShowResponseTo(netSync)) return;
+            if (NetworkServer.active && netSync != null && ShowResponseTo(netSync))
+            {
+                GameManager.Instance?.StartActionTimer(GameManager.Instance.responseTimeoutSeconds, isResponseTimer: true);
+                return;
+            }
 
             // Singleplayer: el rival humano es el de esta misma máquina.
             if (!NetworkServer.active)
@@ -1167,11 +1173,70 @@ namespace Code.Player
             }
         }
 
+        /// <summary>Server-side: llamado por GameManager cuando expira el reloj anti-AFK de respuesta.</summary>
+        public void AutoDeclineOnTimeout()
+        {
+            if (GameManager.Instance == null || !GameManager.Instance.isAnnouncementPending) return;
+            if (_announceState == AnnounceState.None || _isProcessingResponse) return;
+
+            int seat = GetResponderSeat(currentAnnouncerTeam);
+            string responderName = "JUGADOR";
+            if (seat >= 0 && SeatManager.Instance != null && seat < SeatManager.Instance.allChairs.Count)
+            {
+                var occ = SeatManager.Instance.allChairs[seat]?.occupant;
+                if (occ != null) responderName = AnnouncementRouter.IdentifyResponderName(occ);
+            }
+
+            PlayerHUD.Instance?.ShowResponseButtons(false);
+            PlayerHUD.Instance?.NotifyEvent($"TIEMPO AGOTADO: {responderName.ToUpper()} NO QUIERE", 2.5f);
+            ButtonInteract("DeclineButton", null, responderName, false, 0);
+        }
+
+        /// <summary>Actualiza el strip de historial de la mano actual (Mano, Truco, Envido, Flor).</summary>
+        public void BroadcastCurrentHandStatus()
+        {
+            var gm = GameManager.Instance;
+            if (gm == null) return;
+
+            string manoName = "";
+            if (SeatManager.Instance != null && gm.currentManoSeatIndex >= 0 && gm.currentManoSeatIndex < SeatManager.Instance.allChairs.Count)
+            {
+                var manoOcc = SeatManager.Instance.allChairs[gm.currentManoSeatIndex]?.occupant;
+                if (manoOcc != null) manoName = AnnouncementRouter.IdentifyResponderName(manoOcc);
+            }
+
+            string trucoLabel = "SIN TRUCO";
+            string trucoOwner = "";
+            if (WasAnnouncementCalledThisHand(AnnounceState.Truco))
+            {
+                var ta = GetComponentsInChildren<Announce>().OfType<TrucoAnnouncement>().FirstOrDefault();
+                int lvl = ta != null ? ta.acceptAmount : 0;
+                trucoLabel = lvl switch
+                {
+                    1 => "TRUCO (3)",
+                    2 => "RETRUCO (6)",
+                    3 => "VALE 9 (9)",
+                    4 => "VALE PARTIDA",
+                    _ => "TRUCO"
+                };
+                if (gm.lastTrucoTeamIndex > 0 && gm.lastTrucoTeamIndex <= gm.teams.Count)
+                    trucoOwner = gm.teams[gm.lastTrucoTeamIndex - 1].teamName;
+            }
+
+            int envidoPts = gm.pendingEnvidoResolution ? gm.pendingEnvidoPoints : 0;
+            bool florActive = WasAnnouncementCalledThisHand(AnnounceState.Flor) || WasAnnouncementCalledThisHand(AnnounceState.ALey);
+
+            PlayerHUD.Instance?.UpdateHandStatusStrip(manoName, trucoLabel, trucoOwner, envidoPts, florActive);
+            if (NetworkServer.active)
+                (NetworkManager.singleton as MyNetworkingManager)?.BroadcastHandStatus(manoName, trucoLabel, trucoOwner, envidoPts, florActive);
+        }
+
         // [Command(requiresAuthority = false)]
         private void ButtonInteract(string buttonName, PlayerLocal dummy, string playerName, bool hasFlor, int extraStones = -1)
         {
             if (_isProcessingResponse) return;
             _isProcessingResponse = true;
+            GameManager.Instance?.StopActionTimer();
 
             switch (buttonName)
             {
@@ -1389,6 +1454,8 @@ namespace Code.Player
             if (NetworkServer.active)
                 (NetworkManager.singleton as MyNetworkingManager)?.BroadcastWaitingResponse(-1, "");
 
+            BroadcastCurrentHandStatus();
+
             if (_pausedTrucoState)
             {
                 StartCoroutine(ResumePausedTrucoCoroutine());
@@ -1461,6 +1528,8 @@ namespace Code.Player
             PlayerHUD.Instance?.ShowWaitingResponse(false);
             if (NetworkServer.active)
                 (NetworkManager.singleton as MyNetworkingManager)?.BroadcastWaitingResponse(-1, "");
+
+            BroadcastCurrentHandStatus();
 
             if (GameManager.Instance != null && GameManager.Instance.isHandResolved)
             {

@@ -40,8 +40,25 @@ namespace Code.Persistence
         [JsonProperty("highestEnvido")]
         public int highestEnvido = 0;
 
+        [JsonProperty("selectedCardBack")]
+        public int selectedCardBack = 0;
+
         [JsonProperty("lastSavedUtc")]
         public long lastSavedUtc = 0;
+
+        public static int GetRequiredWinsForCardBack(int index) => index switch
+        {
+            1 => 3,
+            2 => 10,
+            _ => 0
+        };
+
+        public static string GetCardBackName(int index) => index switch
+        {
+            1 => "DORSO DORADO",
+            2 => "DORSO CRIOLLO",
+            _ => "DORSO CLASICO"
+        };
 
         [JsonIgnore]
         public float WinRate => gamesPlayed > 0 ? ((float)gamesWon / gamesPlayed) * 100f : 0f;

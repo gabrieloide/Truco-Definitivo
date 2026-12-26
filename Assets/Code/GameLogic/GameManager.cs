@@ -159,6 +159,12 @@ namespace Code.GameLogic
         public float trickResultDelaySeconds = 2.2f;
         [Tooltip("La misma espera en mesa de 4.")]
         public float trickResultDelaySeconds4P = 1.6f;
+        [Tooltip("Tiempo máximo por turno de carta en multijugador antes de jugada automática anti-AFK.")]
+        public float turnTimeoutSeconds = 30f;
+        [Tooltip("Tiempo máximo para responder un canto en multijugador antes de 'No quiero' automático.")]
+        public float responseTimeoutSeconds = 25f;
+
+        private Coroutine _actionTimerCoroutine;
 
         private bool IsFullTable => _totalPlayersCount >= 4;
         public float TurnDelay => IsFullTable ? turnDelaySeconds4P : turnDelaySeconds;
@@ -632,16 +638,146 @@ namespace Code.GameLogic
                 playerComp.canPlayCard = true;
                 // In multiplayer, the owning client needs the flag too (it gates clicks)
                 if (NetworkServer.active)
+                {
                     occupant.GetComponent<Code.Networking.PlayerNetworkSync>()?.RpcSetTurn(true);
+                    StartActionTimer(turnTimeoutSeconds, isResponseTimer: false);
+                }
             }
             else
             {
+                StopActionTimer();
                 var npc = occupant.GetComponent<NPCPlayer>();
                 if (npc != null) npc.StartTurn();
             }
 
+            if (NetworkServer.active)
+                (NetworkManager.singleton as MyNetworkingManager)?.BroadcastActiveTurnSeat(currentPlayerTurn);
+            else
+                UpdateTurnSeatVisuals(currentPlayerTurn);
+
             OnTurnStarted?.Invoke(currentPlayerTurn, occupant);
             TrucoEvents.EmitTurnChanged(currentPlayerTurn, occupant);
+        }
+
+        // ─────────────────────── Turn Timer (Anti-AFK) & Fold ────────────────────────
+
+        public void StartActionTimer(float durationSeconds, bool isResponseTimer)
+        {
+            if (!NetworkServer.active) return;
+            StopActionTimer();
+            _actionTimerCoroutine = StartCoroutine(ActionTimerRoutine(durationSeconds, isResponseTimer));
+        }
+
+        public void StopActionTimer()
+        {
+            if (_actionTimerCoroutine != null)
+            {
+                StopCoroutine(_actionTimerCoroutine);
+                _actionTimerCoroutine = null;
+            }
+            PlayerHUD.Instance?.UpdateTurnTimer(-1);
+            if (NetworkServer.active)
+                (NetworkManager.singleton as MyNetworkingManager)?.BroadcastTurnTimer(-1);
+        }
+
+        private System.Collections.IEnumerator ActionTimerRoutine(float durationSeconds, bool isResponseTimer)
+        {
+            int remaining = Mathf.CeilToInt(durationSeconds);
+            var netMgr = NetworkManager.singleton as MyNetworkingManager;
+
+            while (remaining > 0)
+            {
+                if (isHandResolved)
+                {
+                    StopActionTimer();
+                    yield break;
+                }
+                if (isResponseTimer && !isAnnouncementPending)
+                {
+                    StopActionTimer();
+                    yield break;
+                }
+                if (!isResponseTimer && isAnnouncementPending)
+                {
+                    // Pausar conteo de carta mientras se resuelve un canto
+                    yield return new WaitForSeconds(0.5f);
+                    continue;
+                }
+
+                PlayerHUD.Instance?.UpdateTurnTimer(remaining);
+                netMgr?.BroadcastTurnTimer(remaining);
+
+                yield return new WaitForSeconds(1f);
+                remaining--;
+            }
+
+            _actionTimerCoroutine = null;
+            PlayerHUD.Instance?.UpdateTurnTimer(-1);
+            netMgr?.BroadcastTurnTimer(-1);
+
+            if (isHandResolved) yield break;
+
+            if (isResponseTimer && isAnnouncementPending)
+            {
+                var am = FindAnyObjectByType<AnnouncementManager>();
+                if (am != null)
+                {
+                    am.AutoDeclineOnTimeout();
+                }
+                yield break;
+            }
+
+            if (!isResponseTimer && !isAnnouncementPending && SeatManager.Instance != null
+                && currentPlayerTurn >= 0 && currentPlayerTurn < SeatManager.Instance.allChairs.Count)
+            {
+                var occupant = SeatManager.Instance.allChairs[currentPlayerTurn]?.occupant;
+                if (occupant == null) yield break;
+
+                var pComp = occupant.GetComponent<Code.Player.Player>();
+                var ch = occupant.GetComponent<CardsHandler>();
+                if (pComp != null && pComp.canPlayCard && ch != null && TableManager.Instance != null)
+                {
+                    var hand = ch.GetCurrentCardsInHand();
+                    if (hand != null && hand.Count > 0)
+                    {
+                        var vira = DeckCreator.Instance != null ? DeckCreator.Instance.cardVira : null;
+                        Card lowest = hand.OrderBy(c => TrucoRules.GetCardRealValue(c, vira)).First();
+                        lowest.isBurned = true;
+                        PlayerHUD.Instance?.NotifyEvent($"TIEMPO AGOTADO: {pComp.playerName.ToUpper()} QUEMA CARTA", 2.5f);
+                        TableManager.Instance.PlaceCard(lowest, occupant);
+                    }
+                }
+            }
+        }
+
+        /// <summary>Autortativo (SP o Servidor): el jugador se va al mazo y cede la mano actual al rival.</summary>
+        public void FoldHand(GameObject playerObj)
+        {
+            if (!isServer || playerObj == null || isHandResolved || isAnnouncementPending) return;
+            if (teams == null || teams.Count < 2) return;
+
+            var pComp = playerObj.GetComponent<Code.Player.Player>();
+            if (pComp == null || !pComp.canPlayCard) return;
+
+            int myTeamIdx = GetTeamIndex(pComp.team);
+            if (myTeamIdx < 0) return;
+
+            StopActionTimer();
+            int rivalTeamIdx = 1 - myTeamIdx;
+            string rivalTeamName = teams[rivalTeamIdx].teamName;
+            string folderName = !string.IsNullOrWhiteSpace(pComp.playerName) ? pComp.playerName : "JUGADOR";
+
+            if (PlayerHUD.Instance != null)
+                PlayerHUD.Instance.NotifyEvent($"{folderName.ToUpper()} SE FUE AL MAZO", 2.8f);
+
+            ResolveHandWinner(rivalTeamName, currentHandValue);
+        }
+
+        public void UpdateTurnSeatVisuals(int activeSeatIndex)
+        {
+            currentPlayerTurn = activeSeatIndex;
+            if (SeatManager.Instance != null)
+                SeatManager.Instance.HighlightActiveSeat(activeSeatIndex);
         }
 
         // [ClientRpc]
@@ -682,6 +818,8 @@ namespace Code.GameLogic
         public void EndTurn()
         {
             if (isHandResolved || !_gameSceneStarted || _isResolvingTrick) return;
+
+            StopActionTimer();
 
             // Bloqueamos el turno actual para todos antes de evaluar
             var players = UnityEngine.Object.FindObjectsByType<Code.Player.Player>(UnityEngine.FindObjectsSortMode.None);
@@ -884,6 +1022,7 @@ namespace Code.GameLogic
         public void ResolveHandWinner(string teamName, int points)
         {
             isHandResolved = true;
+            StopActionTimer();
 
             // Stop all pending turns immediately
             foreach (var npc in npcs) npc.ResetTurnState();
@@ -962,6 +1101,7 @@ namespace Code.GameLogic
                 isHandResolved = true;
                 isAnnouncementPending = false;
                 _isResolvingTrick = false;
+                StopActionTimer();
 
                 // Stop all pending turns immediately
                 foreach (var npc in npcs) npc.ResetTurnState();
@@ -1013,6 +1153,7 @@ namespace Code.GameLogic
             isHandResolved = true;
             isAnnouncementPending = false;
             _isResolvingTrick = false;
+            StopActionTimer();
             StopAllCoroutines();
 
             foreach (var npc in npcs) npc.ResetTurnState();

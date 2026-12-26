@@ -88,6 +88,8 @@ namespace Code.GameLogic
 
         private void OnDestroy()
         {
+            if (_activeTurnMarker != null) Destroy(_activeTurnMarker);
+            if (_turnMarkerMat != null) Destroy(_turnMarkerMat);
             if (Instance == this)
             {
                 Instance = null;
@@ -235,6 +237,54 @@ namespace Code.GameLogic
             UnityEditor.SceneManagement.EditorSceneManager.MarkSceneDirty(UnityEngine.SceneManagement.SceneManager.GetActiveScene());
             Debug.Log($"[SeatManager] Se instanciaron {allChairs.Count} sillas correctamente.");
 #endif
+        }
+
+        private GameObject _activeTurnMarker;
+        private Material _turnMarkerMat;
+
+        /// <summary>Coloca un marcador visual 3D discreto frente a la silla que tiene el turno activo.</summary>
+        public void HighlightActiveSeat(int activeSeatIndex)
+        {
+            if (activeSeatIndex < 0 || activeSeatIndex >= allChairs.Count)
+            {
+                if (_activeTurnMarker != null) _activeTurnMarker.SetActive(false);
+                return;
+            }
+
+            var chair = allChairs[activeSeatIndex];
+            if (chair == null)
+            {
+                if (_activeTurnMarker != null) _activeTurnMarker.SetActive(false);
+                return;
+            }
+
+            if (_activeTurnMarker == null)
+            {
+                _activeTurnMarker = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                _activeTurnMarker.name = "ActiveTurnSeatMarker";
+                var col = _activeTurnMarker.GetComponent<Collider>();
+                if (col != null) Destroy(col);
+
+                _activeTurnMarker.transform.localScale = new Vector3(0.18f, 0.008f, 0.18f);
+                var rend = _activeTurnMarker.GetComponent<Renderer>();
+                if (rend != null)
+                {
+                    Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Standard");
+                    if (shader != null)
+                    {
+                        _turnMarkerMat = new Material(shader);
+                        _turnMarkerMat.color = new Color(1f, 0.82f, 0.2f, 0.9f);
+                        rend.material = _turnMarkerMat;
+                    }
+                }
+            }
+
+            Transform anchor = chair.cardDestination != null ? chair.cardDestination : chair.sitTransform;
+            if (anchor != null)
+            {
+                _activeTurnMarker.SetActive(true);
+                _activeTurnMarker.transform.position = anchor.position + Vector3.up * 0.012f;
+            }
         }
 
         public int GetPlayerSeatIndex(GameObject player)

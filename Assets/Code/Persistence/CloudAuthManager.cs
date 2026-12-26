@@ -395,5 +395,25 @@ namespace Code.Persistence
             Debug.Log($"[CloudAuthManager] Partida registrada. Victoria: {won}. Nivel: {CurrentPlayer.level}, XP: {CurrentPlayer.experience}/{CurrentPlayer.ExperienceForNextLevel}, Fichas: {CurrentPlayer.coins}");
             OnProfileUpdated?.Invoke(CurrentPlayer);
         }
+
+        /// <summary>Cambia el dorso de carta seleccionado si el jugador cumple las victorias requeridas.</summary>
+        public bool SetSelectedCardBack(int index)
+        {
+            if (CurrentPlayer == null) CurrentPlayer = LocalSaveProvider.Load();
+            int required = PlayerData.GetRequiredWinsForCardBack(index);
+            if (CurrentPlayer.gamesWon < required) return false;
+
+            CurrentPlayer.selectedCardBack = Mathf.Clamp(index, 0, 2);
+            _ = SaveProfileAsync();
+            OnProfileUpdated?.Invoke(CurrentPlayer);
+            return true;
+        }
+
+        /// <summary>Descarga el ranking global desde Firebase Realtime Database.</summary>
+        public async Task<(bool success, System.Collections.Generic.List<PlayerData> entries, string error)> GetLeaderboardAsync(int limit = 15)
+        {
+            if (_restClient == null) InitializeClient();
+            return await _restClient.GetLeaderboardAsync(_currentIdToken, limit);
+        }
     }
 }

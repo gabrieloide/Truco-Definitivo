@@ -84,6 +84,11 @@ namespace Code.Player
         private Button _matchEndRematchBtn;
         private Button _matchEndExitBtn;
 
+        // Nuevos elementos dinámicos: reloj anti-AFK, Irse al mazo e historial de mano
+        private Button _foldButton;
+        private Label _turnTimerLabel;
+        private Label _handStatusLabel;
+
         private void Awake()
         {
             if (Instance != null && Instance != this)
@@ -360,8 +365,145 @@ namespace Code.Player
             SetupButton(_moreButton, OnMoreClicked);
 
             // Ocultar los botones inicialmente
+            SetupDynamicMatchElements();
             SetActionsVisible(false);
             ShowResponseButtons(false);
+        }
+
+        private void SetupDynamicMatchElements()
+        {
+            if (_root == null) return;
+
+            // 1. Botón "IRSE AL MAZO" junto a los botones de canto
+            _foldButton = _root.Q<Button>("fold-button");
+            if (_foldButton == null && _trucoButton != null && _trucoButton.parent != null)
+            {
+                _foldButton = new Button { name = "fold-button", text = "IRSE AL MAZO" };
+                _foldButton.style.backgroundColor = new Color(0.55f, 0.16f, 0.16f, 0.95f);
+                _foldButton.style.color = Color.white;
+                _foldButton.style.fontSize = 14;
+                _foldButton.style.unityFontStyleAndWeight = FontStyle.Bold;
+                _foldButton.style.paddingLeft = 12;
+                _foldButton.style.paddingRight = 12;
+                _foldButton.style.paddingTop = 8;
+                _foldButton.style.paddingBottom = 8;
+                _foldButton.style.marginLeft = 6;
+                _foldButton.style.borderTopLeftRadius = 8;
+                _foldButton.style.borderTopRightRadius = 8;
+                _foldButton.style.borderBottomLeftRadius = 8;
+                _foldButton.style.borderBottomRightRadius = 8;
+                _trucoButton.parent.Add(_foldButton);
+            }
+            SetupButton(_foldButton, OnFoldClicked);
+            SetButtonVisible(_foldButton, false);
+
+            // 2. Reloj anti-AFK discreto (arriba centro)
+            _turnTimerLabel = _root.Q<Label>("turn-timer-label");
+            if (_turnTimerLabel == null)
+            {
+                _turnTimerLabel = new Label { name = "turn-timer-label", text = "" };
+                _turnTimerLabel.style.position = Position.Absolute;
+                _turnTimerLabel.style.top = 14;
+                _turnTimerLabel.style.right = 18;
+                _turnTimerLabel.style.fontSize = 20;
+                _turnTimerLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+                _turnTimerLabel.style.color = new Color(1f, 0.92f, 0.55f, 1f);
+                _turnTimerLabel.style.backgroundColor = new Color(0.08f, 0.06f, 0.05f, 0.78f);
+                _turnTimerLabel.style.paddingLeft = 12;
+                _turnTimerLabel.style.paddingRight = 12;
+                _turnTimerLabel.style.paddingTop = 4;
+                _turnTimerLabel.style.paddingBottom = 4;
+                _turnTimerLabel.style.borderTopLeftRadius = 8;
+                _turnTimerLabel.style.borderTopRightRadius = 8;
+                _turnTimerLabel.style.borderBottomLeftRadius = 8;
+                _turnTimerLabel.style.borderBottomRightRadius = 8;
+                _turnTimerLabel.pickingMode = PickingMode.Ignore;
+                _root.Add(_turnTimerLabel);
+            }
+            _turnTimerLabel.style.display = DisplayStyle.None;
+
+            // 3. Strip de historial de mano (Mano, Truco, Envido, Flor)
+            _handStatusLabel = _root.Q<Label>("hand-status-label");
+            if (_handStatusLabel == null)
+            {
+                _handStatusLabel = new Label { name = "hand-status-label", text = "" };
+                _handStatusLabel.style.position = Position.Absolute;
+                _handStatusLabel.style.top = 72;
+                _handStatusLabel.style.left = 16;
+                _handStatusLabel.style.fontSize = 13;
+                _handStatusLabel.style.color = new Color(0.95f, 0.90f, 0.76f, 0.95f);
+                _handStatusLabel.style.backgroundColor = new Color(0.08f, 0.06f, 0.05f, 0.65f);
+                _handStatusLabel.style.paddingLeft = 10;
+                _handStatusLabel.style.paddingRight = 10;
+                _handStatusLabel.style.paddingTop = 4;
+                _handStatusLabel.style.paddingBottom = 4;
+                _handStatusLabel.style.borderTopLeftRadius = 6;
+                _handStatusLabel.style.borderTopRightRadius = 6;
+                _handStatusLabel.style.borderBottomLeftRadius = 6;
+                _handStatusLabel.style.borderBottomRightRadius = 6;
+                _handStatusLabel.pickingMode = PickingMode.Ignore;
+                _root.Add(_handStatusLabel);
+            }
+            _handStatusLabel.style.display = DisplayStyle.None;
+        }
+
+        private void OnFoldClicked()
+        {
+            if (GameManager.Instance != null && (GameManager.Instance.isAnnouncementPending || GameManager.Instance.isHandResolved))
+                return;
+
+            var localPl = GameManager.Instance != null ? GameManager.Instance.GetLocalHumanPlayer() : null;
+            if (localPl == null || localPl.player == null || !localPl.player.canPlayCard) return;
+
+            SetButtonVisible(_foldButton, false);
+
+            if (NetworkClient.active && !NetworkServer.active)
+            {
+                localPl.GetComponent<Code.Networking.PlayerNetworkSync>()?.CmdFoldHand();
+                return;
+            }
+
+            GameManager.Instance?.FoldHand(localPl.gameObject);
+        }
+
+        public void UpdateTurnTimer(int secondsRemaining)
+        {
+            if (_turnTimerLabel == null) return;
+            if (secondsRemaining < 0)
+            {
+                _turnTimerLabel.style.display = DisplayStyle.None;
+                return;
+            }
+
+            _turnTimerLabel.style.display = DisplayStyle.Flex;
+            _turnTimerLabel.text = $"{secondsRemaining}s";
+            _turnTimerLabel.style.color = secondsRemaining <= 5
+                ? new Color(1f, 0.32f, 0.28f, 1f)
+                : new Color(1f, 0.92f, 0.55f, 1f);
+        }
+
+        public void UpdateHandStatusStrip(string manoName, string trucoLabel, string trucoOwner, int envidoPoints, bool florActive)
+        {
+            if (_handStatusLabel == null) return;
+
+            var parts = new System.Collections.Generic.List<string>();
+            if (!string.IsNullOrEmpty(manoName)) parts.Add($"MANO: {manoName.ToUpper()}");
+            if (!string.IsNullOrEmpty(trucoLabel))
+            {
+                string trucoText = string.IsNullOrEmpty(trucoOwner) ? trucoLabel : $"{trucoLabel} ({trucoOwner.ToUpper()})";
+                parts.Add(trucoText);
+            }
+            if (envidoPoints > 0) parts.Add($"ENVIDO: {envidoPoints} PTS");
+            if (florActive) parts.Add("FLOR ACTIVA");
+
+            if (parts.Count == 0)
+            {
+                _handStatusLabel.style.display = DisplayStyle.None;
+                return;
+            }
+
+            _handStatusLabel.text = string.Join(" | ", parts);
+            _handStatusLabel.style.display = DisplayStyle.Flex;
         }
 
         private void OnDisable()
@@ -391,6 +533,7 @@ namespace Code.Player
             CleanupButton(_cardPlayBtn, OnCardPlayClicked);
             CleanupButton(_cardBurnBtn, OnCardBurnClicked);
             CleanupButton(_cardCancelBtn, OnCardCancelClicked);
+            CleanupButton(_foldButton, OnFoldClicked);
             _stonesSlider?.UnregisterValueChangedCallback(OnStonesSliderChanged);
 
             GameManager.OnTurnStarted -= HandleTurnStarted;
@@ -512,8 +655,12 @@ namespace Code.Player
                 SetButtonVisible(_envidoButton, false);
                 SetButtonVisible(_trucoButton, false);
                 SetButtonVisible(_florButton, false);
+                SetButtonVisible(_foldButton, false);
                 return;
             }
+
+            bool announcementPending = GameManager.Instance != null && GameManager.Instance.isAnnouncementPending;
+            SetButtonVisible(_foldButton, !announcementPending);
 
             // Restricción: Solo se puede cantar en la primera ronda (Round 0)
             bool isFirstRound = GameManager.Instance != null && GameManager.Instance.round == 0;

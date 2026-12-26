@@ -33,6 +33,9 @@ namespace Code.Networking
         [SyncVar]
         public string playerId = "";
 
+        [SyncVar]
+        public bool isReady = false;
+
         private static string _cachedTeam1Name;
         private static string _cachedTeam2Name;
         public static string CachedTeam1Name => _cachedTeam1Name;
@@ -136,6 +139,21 @@ namespace Code.Networking
             }
         }
 
+        /// <summary>Client→server: toggle ready state in the lobby.</summary>
+        [Command]
+        public void CmdToggleReady()
+        {
+            isReady = !isReady;
+        }
+
+        /// <summary>Client→server: fold (irse al mazo) during this player's turn.</summary>
+        [Command]
+        public void CmdFoldHand()
+        {
+            if (!isServer) return;
+            GameManager.Instance?.FoldHand(gameObject);
+        }
+
         /// <summary>Client→server: rename this player's own lobby team (2v2).</summary>
         [Command]
         public void CmdSetTeamName(string newName)
@@ -211,6 +229,25 @@ namespace Code.Networking
                 if (canPlay)
                     PlayerHUD.Instance?.NotifyEventLocal("¡TU TURNO!", 2.2f);
             }
+        }
+
+        [ClientRpc]
+        public void RpcSyncTurnTimer(int secondsRemaining)
+        {
+            if (NetworkServer.active) return;
+            PlayerHUD.Instance?.UpdateTurnTimer(secondsRemaining);
+        }
+
+        [ClientRpc]
+        public void RpcSyncActiveTurnSeat(int activeSeatIndex)
+        {
+            GameManager.Instance?.UpdateTurnSeatVisuals(activeSeatIndex);
+        }
+
+        [ClientRpc]
+        public void RpcSyncHandStatus(string manoName, string trucoLabel, string trucoOwner, int envidoPoints, bool florActive)
+        {
+            PlayerHUD.Instance?.UpdateHandStatusStrip(manoName, trucoLabel, trucoOwner, envidoPoints, florActive);
         }
 
         [ClientRpc]

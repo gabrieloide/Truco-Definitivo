@@ -230,6 +230,8 @@ namespace Code.UI
             Bind("btn-main-settings",     () => ShowScreen(_screenSettings));
             Bind("btn-main-credits",      () => ShowScreen(_screenCredits));
 
+            SetupExtraMainMenuFeatures();
+
             var btnQuit = _root.Q<Button>("btn-main-quit");
             if (btnQuit != null) btnQuit.style.display = DisplayStyle.None;
 
@@ -583,24 +585,31 @@ namespace Code.UI
             RefreshLobbyPlayers();
         }
 
+        private readonly Dictionary<Label, Button> _kickButtons = new Dictionary<Label, Button>();
+        private VisualElement _extraModalOverlay;
+        private Label _extraModalTitle;
+        private VisualElement _extraModalBody;
+        private VisualElement _extraModalFooter;
+        private int _tutorialStep = 0;
+
         private void RefreshLobbyPlayers()
         {
-            var team1 = new List<string>();
-            var team2 = new List<string>();
+            var team1 = new List<PlayerNetworkSync>();
+            var team2 = new List<PlayerNetworkSync>();
             int localTeam = -1;
 
             // Orden estable por netId (orden de ingreso a la sala): así todas las
             // máquinas ven las mismas filas y el swap del host afecta a quien se ve.
             foreach (var sync in FindObjectsByType<PlayerNetworkSync>(FindObjectsSortMode.None).OrderBy(s => s.netId))
             {
-                string displayName = string.IsNullOrEmpty(sync.playerName) ? "Jugador" : sync.playerName;
                 if (sync.isLocalPlayer)
                 {
-                    displayName += " (Tú)";
                     localTeam = Mathf.Clamp(sync.teamIndex, 0, 1);
+                    if (_btnLobbyReady != null)
+                        _btnLobbyReady.text = sync.isReady ? "NO LISTO" : "LISTO";
                 }
-                if (sync.teamIndex == 1) team2.Add(displayName);
-                else team1.Add(displayName);
+                if (sync.teamIndex == 1) team2.Add(sync);
+                else team1.Add(sync);
             }
 
             SetPlayerSlot(_lblT1P1, team1, 0);
@@ -613,10 +622,57 @@ namespace Code.UI
                 _teamNameFields[i]?.SetEnabled(i == localTeam);
         }
 
-        private static void SetPlayerSlot(Label lbl, List<string> names, int idx)
+        private void SetPlayerSlot(Label lbl, List<PlayerNetworkSync> players, int idx)
         {
             if (lbl == null) return;
-            lbl.text = idx < names.Count ? names[idx] : "Esperando...";
+            if (idx >= players.Count)
+            {
+                lbl.text = "Esperando...";
+                if (_kickButtons.TryGetValue(lbl, out var oldBtn) && oldBtn != null)
+                    oldBtn.style.display = DisplayStyle.None;
+                return;
+            }
+
+            var sync = players[idx];
+            string displayName = string.IsNullOrEmpty(sync.playerName) ? "Jugador" : sync.playerName;
+            if (sync.isLocalPlayer) displayName += " (Tú)";
+            if (sync.isReady) displayName += " [LISTO]";
+            lbl.text = displayName;
+
+            // Botón de expulsar visible solo para el Host en jugadores remotos
+            if (NetworkServer.active && !sync.isLocalPlayer && lbl.parent != null)
+            {
+                if (!_kickButtons.TryGetValue(lbl, out var kickBtn) || kickBtn == null)
+                {
+                    kickBtn = new Button { text = "EXPULSAR" };
+                    kickBtn.style.backgroundColor = new Color(0.65f, 0.16f, 0.16f, 0.95f);
+                    kickBtn.style.color = Color.white;
+                    kickBtn.style.fontSize = 11;
+                    kickBtn.style.paddingLeft = 6;
+                    kickBtn.style.paddingRight = 6;
+                    kickBtn.style.paddingTop = 2;
+                    kickBtn.style.paddingBottom = 2;
+                    kickBtn.style.marginLeft = 6;
+                    kickBtn.style.borderTopLeftRadius = 4;
+                    kickBtn.style.borderTopRightRadius = 4;
+                    kickBtn.style.borderBottomLeftRadius = 4;
+                    kickBtn.style.borderBottomRightRadius = 4;
+                    lbl.parent.Add(kickBtn);
+                    _kickButtons[lbl] = kickBtn;
+                }
+
+                uint targetNetId = sync.netId;
+                kickBtn.clickable = new Clickable(() =>
+                {
+                    var netMgr = NetworkManager.singleton as MyNetworkingManager;
+                    netMgr?.KickLobbyPlayer(targetNetId);
+                });
+                kickBtn.style.display = DisplayStyle.Flex;
+            }
+            else if (_kickButtons.TryGetValue(lbl, out var kickBtn) && kickBtn != null)
+            {
+                kickBtn.style.display = DisplayStyle.None;
+            }
         }
 
         /// <summary>Mandar el rename al server si el jugador local pertenece a ese equipo.</summary>
@@ -711,7 +767,251 @@ namespace Code.UI
 
         private void HandleReadyState()
         {
-            // For now, ready state is just visual. Could add SyncVar later.
+            var localObj = NetworkClient.localPlayer;
+            var sync = localObj != null ? localObj.GetComponent<PlayerNetworkSync>() : null;
+            if (sync != null)
+            {
+                sync.CmdToggleReady();
+            }
+        }
+
+        // ─────────────── Ranking, Guía Rápida y Dorsos Desbloqueables ───────────────
+
+        private void SetupExtraMainMenuFeatures()
+        {
+            if (_root == null) return;
+
+            var creditsBtn = _root.Q<Button>("btn-main-credits");
+            var menuContainer = creditsBtn != null ? creditsBtn.parent : _screenMain;
+            if (menuContainer != null)
+            {
+                var row = new VisualElement();
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.justifyContent = Justify.Center;
+                row.style.marginTop = 8;
+
+                row.Add(CreateQuickMenuButton("RANKING", OpenLeaderboardModal));
+                row.Add(CreateQuickMenuButton("COMO JUGAR", OpenTutorialModal));
+                row.Add(CreateQuickMenuButton("DORSOS", OpenCosmeticsModal));
+
+                menuContainer.Add(row);
+            }
+
+            // Overlay modal compartido para Ranking, Guía y Dorsos
+            _extraModalOverlay = new VisualElement { name = "extra-modal-overlay" };
+            _extraModalOverlay.style.position = Position.Absolute;
+            _extraModalOverlay.style.left = 0;
+            _extraModalOverlay.style.right = 0;
+            _extraModalOverlay.style.top = 0;
+            _extraModalOverlay.style.bottom = 0;
+            _extraModalOverlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.72f);
+            _extraModalOverlay.style.alignItems = Align.Center;
+            _extraModalOverlay.style.justifyContent = Justify.Center;
+            _extraModalOverlay.style.display = DisplayStyle.None;
+
+            var card = new VisualElement();
+            card.style.width = 480;
+            card.style.maxWidth = Length.Percent(92);
+            card.style.backgroundColor = new Color(0.14f, 0.11f, 0.09f, 0.98f);
+            card.style.borderTopWidth = 2;
+            card.style.borderBottomWidth = 2;
+            card.style.borderLeftWidth = 2;
+            card.style.borderRightWidth = 2;
+            var gold = new Color(0.85f, 0.68f, 0.28f, 1f);
+            card.style.borderTopColor = gold;
+            card.style.borderBottomColor = gold;
+            card.style.borderLeftColor = gold;
+            card.style.borderRightColor = gold;
+            card.style.borderTopLeftRadius = 12;
+            card.style.borderTopRightRadius = 12;
+            card.style.borderBottomLeftRadius = 12;
+            card.style.borderBottomRightRadius = 12;
+            card.style.paddingLeft = 20;
+            card.style.paddingRight = 20;
+            card.style.paddingTop = 18;
+            card.style.paddingBottom = 18;
+
+            _extraModalTitle = new Label("TITULO");
+            _extraModalTitle.style.fontSize = 22;
+            _extraModalTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
+            _extraModalTitle.style.color = gold;
+            _extraModalTitle.style.unityTextAlign = TextAnchor.MiddleCenter;
+            _extraModalTitle.style.marginBottom = 12;
+
+            _extraModalBody = new VisualElement();
+            _extraModalBody.style.marginBottom = 14;
+
+            _extraModalFooter = new VisualElement();
+            _extraModalFooter.style.flexDirection = FlexDirection.Row;
+            _extraModalFooter.style.justifyContent = Justify.Center;
+
+            card.Add(_extraModalTitle);
+            card.Add(_extraModalBody);
+            card.Add(_extraModalFooter);
+            _extraModalOverlay.Add(card);
+            _root.Add(_extraModalOverlay);
+        }
+
+        private Button CreateQuickMenuButton(string text, System.Action onClick)
+        {
+            var btn = new Button(onClick) { text = text };
+            btn.style.backgroundColor = new Color(0.24f, 0.18f, 0.12f, 0.95f);
+            btn.style.color = new Color(0.98f, 0.92f, 0.78f, 1f);
+            btn.style.fontSize = 13;
+            btn.style.unityFontStyleAndWeight = FontStyle.Bold;
+            btn.style.paddingLeft = 12;
+            btn.style.paddingRight = 12;
+            btn.style.paddingTop = 7;
+            btn.style.paddingBottom = 7;
+            btn.style.marginLeft = 4;
+            btn.style.marginRight = 4;
+            btn.style.borderTopLeftRadius = 8;
+            btn.style.borderTopRightRadius = 8;
+            btn.style.borderBottomLeftRadius = 8;
+            btn.style.borderBottomRightRadius = 8;
+            return btn;
+        }
+
+        private void CloseExtraModal()
+        {
+            if (_extraModalOverlay != null)
+                _extraModalOverlay.style.display = DisplayStyle.None;
+        }
+
+        private async void OpenLeaderboardModal()
+        {
+            if (_extraModalOverlay == null) return;
+            _extraModalTitle.text = "RANKING GLOBAL";
+            _extraModalBody.Clear();
+            _extraModalFooter.Clear();
+
+            var loading = new Label("Cargando ranking...");
+            loading.style.color = Color.white;
+            loading.style.unityTextAlign = TextAnchor.MiddleCenter;
+            _extraModalBody.Add(loading);
+            _extraModalFooter.Add(CreateQuickMenuButton("CERRAR", CloseExtraModal));
+            _extraModalOverlay.style.display = DisplayStyle.Flex;
+
+            if (CloudAuthManager.Instance == null)
+            {
+                loading.text = "Servicio de ranking no disponible.";
+                return;
+            }
+
+            var (success, entries, error) = await CloudAuthManager.Instance.GetLeaderboardAsync(12);
+            _extraModalBody.Clear();
+
+            if (!success || entries == null)
+            {
+                var errLbl = new Label($"No se pudo cargar el ranking: {error}");
+                errLbl.style.color = new Color(1f, 0.55f, 0.5f, 1f);
+                errLbl.style.whiteSpace = WhiteSpace.Normal;
+                _extraModalBody.Add(errLbl);
+                return;
+            }
+
+            if (entries.Count == 0)
+            {
+                var emptyLbl = new Label("Aun no hay partidas registradas en el ranking.");
+                emptyLbl.style.color = Color.white;
+                emptyLbl.style.unityTextAlign = TextAnchor.MiddleCenter;
+                _extraModalBody.Add(emptyLbl);
+                return;
+            }
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var e = entries[i];
+                var row = new Label($"{i + 1}. {e.username.ToUpper()}  |  {e.gamesWon} VIC  |  NV {e.level}");
+                row.style.color = i < 3 ? new Color(1f, 0.86f, 0.42f, 1f) : new Color(0.92f, 0.92f, 0.92f, 1f);
+                row.style.fontSize = 14;
+                row.style.marginBottom = 4;
+                _extraModalBody.Add(row);
+            }
+        }
+
+        private void OpenTutorialModal()
+        {
+            _tutorialStep = 0;
+            RenderTutorialStep();
+            if (_extraModalOverlay != null)
+                _extraModalOverlay.style.display = DisplayStyle.Flex;
+        }
+
+        private void RenderTutorialStep()
+        {
+            if (_extraModalOverlay == null) return;
+            _extraModalBody.Clear();
+            _extraModalFooter.Clear();
+
+            string[] titles =
+            {
+                "COMO JUGAR (1/3): PERICO Y PERICA",
+                "COMO JUGAR (2/3): ENVIDO Y FLOR",
+                "COMO JUGAR (3/3): TRUCO Y PARDA"
+            };
+
+            string[] bodies =
+            {
+                "La Vira define el palo ganador de la mano.\n\nEl 11 del palo de la Vira es el PERICO (carta mas fuerte).\nEl 10 del palo de la Vira es la PERICA (segunda carta mas fuerte).\nSi la Vira es 11 o 10, el 12 del mismo palo toma su lugar.\n\nLuego siguen Espadilla (1 de Espada), Bastillo (1 de Basto), 7 de Espada y 7 de Oro.",
+                "Solo se cantan en la primera baza.\n\nENVIDO: suma las 2 cartas mas altas del mismo palo + 20 (figuras 10, 11, 12 valen 0).\nFLOR: 3 cartas del mismo palo, o 2 del mismo palo con Perico/Perica. La Flor anula el Envido.\nSi cantas Envido teniendo Flor, quemas tu Flor.",
+                "TRUCO se apuesta por la mano (3 piedras) y puede subir a Retruco (6), Vale 9 (9) y Vale Partida.\n\nQuien gana 2 de 3 bazas gana la mano.\nPARDA (empate): si empatan la 1ra baza, la 2da define la mano. Si empatan todas, gana el equipo Mano."
+            };
+
+            _extraModalTitle.text = titles[_tutorialStep];
+            var bodyLbl = new Label(bodies[_tutorialStep]);
+            bodyLbl.style.color = new Color(0.95f, 0.93f, 0.88f, 1f);
+            bodyLbl.style.fontSize = 14;
+            bodyLbl.style.whiteSpace = WhiteSpace.Normal;
+            _extraModalBody.Add(bodyLbl);
+
+            if (_tutorialStep > 0)
+                _extraModalFooter.Add(CreateQuickMenuButton("ANTERIOR", () => { _tutorialStep--; RenderTutorialStep(); }));
+            if (_tutorialStep < titles.Length - 1)
+                _extraModalFooter.Add(CreateQuickMenuButton("SIGUIENTE", () => { _tutorialStep++; RenderTutorialStep(); }));
+            _extraModalFooter.Add(CreateQuickMenuButton("CERRAR", CloseExtraModal));
+        }
+
+        private void OpenCosmeticsModal()
+        {
+            if (_extraModalOverlay == null) return;
+            _extraModalTitle.text = "DORSOS DE CARTAS";
+            _extraModalBody.Clear();
+            _extraModalFooter.Clear();
+
+            var player = CloudAuthManager.Instance?.CurrentPlayer;
+            int wins = player != null ? player.gamesWon : 0;
+            int selected = player != null ? player.selectedCardBack : 0;
+
+            var info = new Label($"Victorias acumuladas: {wins}");
+            info.style.color = new Color(0.95f, 0.85f, 0.55f, 1f);
+            info.style.unityTextAlign = TextAnchor.MiddleCenter;
+            info.style.marginBottom = 10;
+            _extraModalBody.Add(info);
+
+            for (int i = 0; i < 3; i++)
+            {
+                int idx = i;
+                int req = PlayerData.GetRequiredWinsForCardBack(idx);
+                bool unlocked = wins >= req;
+                string labelText = unlocked
+                    ? (selected == idx ? $"{PlayerData.GetCardBackName(idx)} (ACTIVO)" : $"{PlayerData.GetCardBackName(idx)} (SELECCIONAR)")
+                    : $"{PlayerData.GetCardBackName(idx)} (BLOQUEADO: {req} VICTORIAS)";
+
+                var btn = CreateQuickMenuButton(labelText, () =>
+                {
+                    if (CloudAuthManager.Instance != null && CloudAuthManager.Instance.SetSelectedCardBack(idx))
+                    {
+                        OpenCosmeticsModal();
+                    }
+                });
+                btn.SetEnabled(unlocked);
+                btn.style.marginBottom = 6;
+                _extraModalBody.Add(btn);
+            }
+
+            _extraModalFooter.Add(CreateQuickMenuButton("CERRAR", CloseExtraModal));
+            _extraModalOverlay.style.display = DisplayStyle.Flex;
         }
 
         private void HandleStartGame()

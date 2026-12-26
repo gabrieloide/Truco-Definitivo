@@ -213,12 +213,20 @@ namespace Code.Cards
                         mat.EnableKeyword("_MK_ALBEDO_MAP");
                     }
 
+                    int backIdx = Code.Persistence.CloudAuthManager.Instance?.CurrentPlayer?.selectedCardBack ?? 0;
+                    Color backTint = backIdx switch
+                    {
+                        1 => new Color(1f, 0.88f, 0.52f, 1f),
+                        2 => new Color(0.70f, 0.86f, 1f, 1f),
+                        _ => Color.white
+                    };
+
                     string[] colorProperties = { "_BaseColor", "_Color", "_AlbedoColor", "_ColorTint" };
                     foreach (string prop in colorProperties)
                     {
                         if (mat.HasProperty(prop))
                         {
-                            mat.SetColor(prop, Color.white);
+                            mat.SetColor(prop, backTint);
                         }
                     }
                 }

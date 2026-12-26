@@ -224,6 +224,72 @@ namespace Code.Persistence
             }
         }
 
+        /// <summary>
+        /// Obtiene el ranking global de jugadores desde Firebase Realtime Database (REST).
+        /// </summary>
+        public async Task<(bool success, System.Collections.Generic.List<PlayerData> entries, string errorMessage)> GetLeaderboardAsync(string idToken = null, int limit = 15)
+        {
+            if (string.IsNullOrEmpty(_databaseUrl))
+            {
+                return (false, null, "URL de base de datos no configurada.");
+            }
+
+            string url = string.IsNullOrEmpty(idToken)
+                ? $"{_databaseUrl}/users.json"
+                : $"{_databaseUrl}/users.json?auth={idToken}";
+
+            using (UnityWebRequest request = UnityWebRequest.Get(url))
+            {
+                await SendRequestAsync(request);
+
+                if (request.result == UnityWebRequest.Result.Success)
+                {
+                    string json = request.downloadHandler?.text;
+                    if (string.IsNullOrEmpty(json) || json == "null")
+                    {
+                        return (true, new System.Collections.Generic.List<PlayerData>(), null);
+                    }
+
+                    try
+                    {
+                        var dict = JsonConvert.DeserializeObject<System.Collections.Generic.Dictionary<string, PlayerData>>(json);
+                        var list = new System.Collections.Generic.List<PlayerData>();
+                        if (dict != null)
+                        {
+                            foreach (var kvp in dict)
+                            {
+                                if (kvp.Value != null && !string.IsNullOrWhiteSpace(kvp.Value.username))
+                                    list.Add(kvp.Value);
+                            }
+                        }
+
+                        list.Sort((a, b) =>
+                        {
+                            int cmp = b.gamesWon.CompareTo(a.gamesWon);
+                            if (cmp != 0) return cmp;
+                            cmp = b.level.CompareTo(a.level);
+                            if (cmp != 0) return cmp;
+                            return b.gamesPlayed.CompareTo(a.gamesPlayed);
+                        });
+
+                        if (list.Count > limit)
+                            list.RemoveRange(limit, list.Count - limit);
+
+                        return (true, list, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        return (false, null, $"Error al leer ranking: {ex.Message}");
+                    }
+                }
+                else
+                {
+                    string err = ParseErrorMessage(request.downloadHandler?.text, request.error);
+                    return (false, null, err);
+                }
+            }
+        }
+
         private async Task<(bool success, AuthResponse response, string errorMessage)> SendAuthPostRequest(string url, AuthRequest reqBody)
         {
             string json = JsonConvert.SerializeObject(reqBody);

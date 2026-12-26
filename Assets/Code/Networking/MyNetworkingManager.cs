@@ -148,6 +148,8 @@ public class MyNetworkingManager : NetworkManager
                 netSync.playerName = $"Jugador {numPlayers}";
             if (netSync.teamIndex < 0)
                 netSync.teamIndex = GetBalancedTeamIndex(netSync);
+            // El host está listo por defecto
+            netSync.isReady = (conn is LocalConnectionToClient);
         }
 
         // The newcomer needs the current team names (it missed earlier renames).
@@ -178,6 +180,22 @@ public class MyNetworkingManager : NetworkManager
 
         if (left  != null) left.teamIndex  = 1;
         if (right != null) right.teamIndex = 0;
+    }
+
+    /// <summary>Host only: kicks a remote player from the lobby by netId.</summary>
+    [Server]
+    public void KickLobbyPlayer(uint targetNetId)
+    {
+        foreach (var conn in NetworkServer.connections.Values.ToList())
+        {
+            if (conn == null || conn is LocalConnectionToClient || conn.identity == null) continue;
+            if (conn.identity.netId == targetNetId)
+            {
+                Debug.Log($"[MyNetworkingManager] Host expulsó a conn={conn.connectionId} (netId={targetNetId}).");
+                conn.Disconnect();
+                return;
+            }
+        }
     }
 
     /// <summary>Team with fewer lobby players; ties go to team 0.</summary>
@@ -310,6 +328,24 @@ public class MyNetworkingManager : NetworkManager
             if (fallback == null) fallback = ns;
         }
         return fallback;
+    }
+
+    /// <summary>Broadcasts turn/response anti-AFK countdown (-1 hides it).</summary>
+    public void BroadcastTurnTimer(int secondsRemaining)
+    {
+        AnyPlayerSync()?.RpcSyncTurnTimer(secondsRemaining);
+    }
+
+    /// <summary>Broadcasts which seat currently holds the active turn (for 3D seat highlight).</summary>
+    public void BroadcastActiveTurnSeat(int activeSeatIndex)
+    {
+        AnyPlayerSync()?.RpcSyncActiveTurnSeat(activeSeatIndex);
+    }
+
+    /// <summary>Broadcasts the hand status strip (Mano, Truco level/owner, Envido, Flor).</summary>
+    public void BroadcastHandStatus(string manoName, string trucoLabel, string trucoOwner, int envidoPoints, bool florActive)
+    {
+        AnyPlayerSync()?.RpcSyncHandStatus(manoName, trucoLabel, trucoOwner, envidoPoints, florActive);
     }
 
     /// <summary>Broadcasts match max points (12 or 24) to all clients.</summary>

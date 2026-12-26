@@ -415,12 +415,12 @@ namespace Code.Editor
             bool aLeyCalled = false;
             bool hasFlor = false;
 
-            Card vira = new Card(1, "Espada");
+            Card vira = new Card(1, "Sword");
             List<Card> responderHand = new List<Card>
             {
-                new Card(7, "Oro"),
-                new Card(6, "Oro"),
-                new Card(2, "Copa")
+                new Card(7, "Gold"),
+                new Card(6, "Gold"),
+                new Card(2, "Cup")
             };
 
             int envidoScore = TrucoRules.CalculateEnvidoScore(responderHand, vira);
@@ -433,6 +433,37 @@ namespace Code.Editor
             round = 1;
             canCallEnvidoFirst = (round == 0) && !envidoCalled && !florCalled && !aLeyCalled && !hasFlor && (envidoScore > 0);
             Assert.IsFalse(canCallEnvidoFirst, "En rondas posteriores a la primera no se permite 'El Envido va primero'");
+        }
+
+        [Test]
+        public void Test_HandResolution_TripleParda_ManoWins()
+        {
+            Assert.AreEqual(1, SimulateHandResolution(new List<int> { 0, 0, 0 }, manoTeamIndex: 1));
+            Assert.AreEqual(2, SimulateHandResolution(new List<int> { 0, 0, 0 }, manoTeamIndex: 2));
+        }
+
+        [Test]
+        public void Test_FlorScore_PericoAndPericaBonus()
+        {
+            Card vira = new Card(4, "Sword");
+            // Perico (11 Sword) + Perica (10 Sword) + 7 Cup = Flor (2 piezas)
+            var handTwoPieces = new List<Card>
+            {
+                new Card(11, "Sword"),
+                new Card(10, "Sword"),
+                new Card(7, "Cup")
+            };
+            Assert.IsTrue(TrucoRules.IsFlor(handTwoPieces, vira), "Perico + Perica + cualquier carta debe ser Flor");
+            int florScore = TrucoRules.CalculateFlorComparisonScore(handTwoPieces, vira);
+            Assert.IsTrue(florScore >= 38, $"Flor con Perico y Perica debe puntuar alto (obtenido: {florScore})");
+        }
+
+        [Test]
+        public void Test_CardBackUnlockProgression()
+        {
+            Assert.AreEqual(0, Code.Persistence.PlayerData.GetRequiredWinsForCardBack(0));
+            Assert.AreEqual(3, Code.Persistence.PlayerData.GetRequiredWinsForCardBack(1));
+            Assert.AreEqual(10, Code.Persistence.PlayerData.GetRequiredWinsForCardBack(2));
         }
 
         // ──────────────────────────────────────────────────────────────────────────
@@ -481,6 +512,9 @@ namespace Code.Editor
             Run("Test_TrucoMatchScorer_MatchVictoryFlow", suite.Test_TrucoMatchScorer_MatchVictoryFlow);
             Run("Test_FlorImmediatePoints_Reaching24Points_WinsMatchImmediately", suite.Test_FlorImmediatePoints_Reaching24Points_WinsMatchImmediately);
             Run("Test_EnvidoFirst_ConditionsValidation", suite.Test_EnvidoFirst_ConditionsValidation);
+            Run("Test_HandResolution_TripleParda_ManoWins", suite.Test_HandResolution_TripleParda_ManoWins);
+            Run("Test_FlorScore_PericoAndPericaBonus", suite.Test_FlorScore_PericoAndPericaBonus);
+            Run("Test_CardBackUnlockProgression", suite.Test_CardBackUnlockProgression);
             Debug.Log($"================ TEST SUITE FINALIZADO: {passed} PASARON, {failed} FALLARON ================");
 
             if (failed > 0)
