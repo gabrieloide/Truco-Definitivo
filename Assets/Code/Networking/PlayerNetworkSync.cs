@@ -88,11 +88,17 @@ namespace Code.Networking
         [Command]
         public void CmdSetPlayerName(string newName)
         {
-            CmdSetPlayerIdentity(newName, playerId);
+            ApplyPlayerIdentityServer(newName, playerId);
         }
 
         [Command]
         public void CmdSetPlayerIdentity(string newName, string newPlayerId)
+        {
+            ApplyPlayerIdentityServer(newName, newPlayerId);
+        }
+
+        [Server]
+        private void ApplyPlayerIdentityServer(string newName, string newPlayerId)
         {
             if (string.IsNullOrWhiteSpace(newName)) return;
             playerName = newName.Trim();
@@ -111,8 +117,9 @@ namespace Code.Networking
         [Command]
         public void CmdSetTeamName(string newName)
         {
+            if (teamIndex < 0 || teamIndex > 1) return;
             var netMgr = NetworkManager.singleton as MyNetworkingManager;
-            netMgr?.SetTeamName(Mathf.Clamp(teamIndex, 0, 1), newName);
+            netMgr?.SetTeamName(teamIndex, newName);
         }
 
         /// <summary>Server→clients: current team names. Updates the lobby UI and,
@@ -176,7 +183,11 @@ namespace Code.Networking
             // so the turn label and HUD action buttons (Envido/Truco/Flor) are driven
             // from here. UpdateTurnState hides the label when it is not your turn.
             if (!NetworkServer.active && isLocalPlayer)
+            {
                 PlayerHUD.Instance?.UpdateTurnState(canPlay);
+                if (canPlay)
+                    PlayerHUD.Instance?.NotifyEventLocal("¡TU TURNO!", 2.2f);
+            }
         }
 
         [ClientRpc]
@@ -376,9 +387,25 @@ namespace Code.Networking
         /// <summary>Server→clients: the match is over. Each pure client shows the
         /// rematch/exit modal locally instead of waiting for the host's disconnect.</summary>
         [ClientRpc]
-        public void RpcMatchEnded(string winnerText)
+        public void RpcMatchEnded(string winnerText, int winningTeamIndex)
         {
             if (NetworkServer.active) return; // the host shows the modal via GameManager
+
+            Code.Persistence.MatchSessionTracker.ClearSession();
+
+            var localPl = GameManager.Instance != null ? GameManager.Instance.GetLocalHumanPlayer() : null;
+            if (localPl != null && winningTeamIndex >= 0)
+            {
+                var localSync = localPl.GetComponent<PlayerNetworkSync>();
+                int myTeam = localSync != null ? localSync.teamIndex : -1;
+                if (myTeam >= 0)
+                {
+                    bool isVictory = (myTeam == winningTeamIndex);
+                    Code.Core.TrucoAudioService.PlayMatchResult(isVictory);
+                    Code.Persistence.CloudAuthManager.Instance?.RecordMatchEnd(isVictory);
+                }
+            }
+
             StartCoroutine(ShowMatchEndModalDelayed(winnerText));
         }
 
@@ -417,6 +444,7 @@ namespace Code.Networking
         [TargetRpc]
         public void TargetSyncPlayerInfo(NetworkConnectionToClient target, string playerName, int teamIndex, string team1Name, string team2Name)
         {
+            if (NetworkServer.active) return;
             if (_playerLocal == null || _playerLocal.player == null) return;
             _playerLocal.player.playerName = playerName;
             if (!string.IsNullOrEmpty(team1Name)) _cachedTeam1Name = team1Name;
@@ -437,6 +465,7 @@ namespace Code.Networking
         [TargetRpc]
         public void TargetShowResponseButtons(NetworkConnectionToClient target, int announceStateInt, string announcerName)
         {
+            if (NetworkServer.active) return;
             var manager = Object.FindAnyObjectByType<AnnouncementManager>();
             if (manager == null) return;
             manager.ShowResponseButtonsFromServer((AnnounceState)announceStateInt, announcerName);
@@ -449,6 +478,7 @@ namespace Code.Networking
         [TargetRpc]
         public void TargetSyncReconnectedState(
             NetworkConnectionToClient target,
+            int mySeat,
             int currentRound,
             int scoreTeam1,
             int scoreTeam2,
@@ -460,7 +490,8 @@ namespace Code.Networking
             int viraDbId,
             int dealerSeat)
         {
-            Debug.Log($"[PlayerNetworkSync] Sincronizando estado reconectado: Ronda {currentRound}, Puntos {scoreTeam1}-{scoreTeam2}, Turno Silla {activeTurnSeat}");
+            if (NetworkServer.active) return;
+            Debug.Log($"[PlayerNetworkSync] Sincronizando estado reconectado: Silla {mySeat}, Ronda {currentRound}, Puntos {scoreTeam1}-{scoreTeam2}, Turno Silla {activeTurnSeat}");
 
             if (GameManager.Instance != null && GameManager.Instance.teams.Count >= 2)
             {
@@ -483,16 +514,21 @@ namespace Code.Networking
                     TableManager.Instance.SpawnDeck3D(dealerSeat);
                     TableManager.Instance.SpawnVira3D(vira, dealerSeat);
                 }
+
+                Object.FindAnyObjectByType<Code.GameLogic.Announcement.FlorAnnouncement>()?.CanDeclareFlower();
             }
 
-            bool isMyTurn = activeTurnSeat == seatIndex;
+            int resolvedSeat = mySeat >= 0 ? mySeat : seatIndex;
+            bool isMyTurn = (resolvedSeat >= 0 && activeTurnSeat == resolvedSeat);
             if (_playerLocal != null && _playerLocal.player != null)
             {
                 _playerLocal.player.canPlayCard = isMyTurn;
-                PlayerHUD.Instance?.UpdateTurnState(isMyTurn);
+                if (isLocalPlayer)
+                    PlayerHUD.Instance?.UpdateTurnState(isMyTurn);
             }
 
-            PlayerHUD.Instance?.NotifyEventLocal("¡TE HAS RECONECTADO CON ÉXITO!", 4f);
+            if (isLocalPlayer)
+                PlayerHUD.Instance?.NotifyEventLocal("¡TE HAS RECONECTADO CON ÉXITO!", 4f);
         }
 
         /// <summary>Server→this client: muestra en la mesa una carta que ya fue jugada en esta baza.</summary>
@@ -519,10 +555,11 @@ namespace Code.Networking
             if (!isServer) return;
 
             var playerComp = GetComponent<Code.Player.Player>();
+            bool handResolved = GameManager.Instance != null && GameManager.Instance.isHandResolved;
             bool announcementPending = GameManager.Instance != null && GameManager.Instance.isAnnouncementPending;
-            if (playerComp == null || !playerComp.canPlayCard || announcementPending)
+            if (playerComp == null || !playerComp.canPlayCard || announcementPending || handResolved)
             {
-                RejectPlay(cardDbId, playerComp != null && playerComp.canPlayCard && !announcementPending);
+                RejectPlay(cardDbId, playerComp != null && playerComp.canPlayCard && !announcementPending && !handResolved);
                 return;
             }
 
@@ -538,15 +575,15 @@ namespace Code.Networking
                 }
             }
 
-            if (card == null)
+            if (card == null || TableManager.Instance == null)
             {
-                Debug.LogWarning($"[PlayerNetworkSync] CmdPlayCard rechazado: la carta {cardDbId} no está en la mano de {playerName}.");
+                Debug.LogWarning($"[PlayerNetworkSync] CmdPlayCard rechazado: carta={cardDbId}, tableReady={TableManager.Instance != null} para {playerName}.");
                 RejectPlay(cardDbId, playerComp.canPlayCard);
                 return;
             }
 
             card.isBurned = isBurned;
-            TableManager.Instance?.PlaceCard(card, gameObject);
+            TableManager.Instance.PlaceCard(card, gameObject);
         }
 
         [Server]

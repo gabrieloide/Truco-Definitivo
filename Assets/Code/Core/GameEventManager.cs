@@ -19,10 +19,27 @@ namespace Code.Core
         public static void EmitAnnounceButtonClicked(string announceType)
         {
             OnAnnounceButtonClicked?.Invoke(announceType);
-            if (Enum.TryParse<AnnounceState>(announceType, true, out var parsed))
+            if (!string.IsNullOrEmpty(announceType))
             {
-                OnAnnounceStateClicked?.Invoke(parsed);
+                string normalized = announceType.EndsWith("Button", StringComparison.OrdinalIgnoreCase)
+                    ? announceType.Substring(0, announceType.Length - "Button".Length)
+                    : announceType;
+                if (Enum.TryParse<AnnounceState>(normalized, true, out var parsed))
+                {
+                    OnAnnounceStateClicked?.Invoke(parsed);
+                }
             }
+        }
+
+        public static void ClearAll()
+        {
+            OnAnnounceButtonClicked = null;
+            OnAcceptButtonClicked = null;
+            OnDeclineButtonClicked = null;
+            OnMoreButtonClicked = null;
+            OnEnvidoFirstButtonClicked = null;
+            OnAnnounceStateClicked = null;
+            OnResponseButtonClicked = null;
         }
 
         public static void EmitAnnounceStateClicked(AnnounceState state)

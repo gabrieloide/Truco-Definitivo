@@ -15,6 +15,7 @@ namespace Code.Cards
     {
         private Vector3 _startPosition;
         private Quaternion _startRotation;
+        private Vector3 _initialScale;
         private JuicyCardAnimator _animator;
         private bool _isOnHand = true;
         public bool isUp = false;
@@ -22,6 +23,11 @@ namespace Code.Cards
         public Card Card;
 
         public bool isSelected = false;
+
+        private void Awake()
+        {
+            _initialScale = transform.localScale;
+        }
 
         private void Start()
         {
@@ -91,6 +97,9 @@ namespace Code.Cards
 
         public void HandleRightClick()
         {
+            if (!_isOnHand) return;
+            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) return;
+
             if (isSelected || isUp)
             {
                 var player = GetComponent<PhysicalCard3D>()?.owner;
@@ -98,8 +107,6 @@ namespace Code.Cards
 
                 if (player.player != null && player.player.canPlayCard)
                 {
-                    // Bloquear interacciones adicionales inmediatamente
-                    player.player.canPlayCard = false;
                     if (player.selectedCardInteraction == this)
                     {
                         player.selectedCardInteraction = null;
@@ -111,6 +118,9 @@ namespace Code.Cards
 
         public void HandleClick()
         {
+            if (!_isOnHand) return;
+            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) return;
+
             var player = GetComponent<PhysicalCard3D>()?.owner;
             if (player == null || !player.isLocalPlayer) return;
 
@@ -132,7 +142,8 @@ namespace Code.Cards
                 isSelected = true;
                 player.selectedCardInteraction = this;
                 
-                _animator.AnimateHover(true, _startPosition, _startRotation, player.cardsHandler.upDuration);
+                float duration = player.cardsHandler != null ? player.cardsHandler.upDuration : 0.2f;
+                if (_animator != null) _animator.AnimateHover(true, _startPosition, _startRotation, duration);
                 
                 if (AudioManager.Instance != null)
                 {
@@ -153,8 +164,8 @@ namespace Code.Cards
         {
             isSelected = false;
             var player = GetComponent<PhysicalCard3D>()?.owner;
-            float duration = player != null ? player.cardsHandler.upDuration : 0.2f;
-            _animator.AnimateHover(false, _startPosition, _startRotation, duration);
+            float duration = (player != null && player.cardsHandler != null) ? player.cardsHandler.upDuration : 0.2f;
+            if (_animator != null) _animator.AnimateHover(false, _startPosition, _startRotation, duration);
 
             if (AudioManager.Instance != null)
             {
@@ -165,7 +176,8 @@ namespace Code.Cards
         public void PlayCardToTable(bool isBurned = false)
         {
             var player = GetComponent<PhysicalCard3D>()?.owner;
-            if (player == null) return;
+            if (player == null || !player.isLocalPlayer || Card == null) return;
+            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) return;
 
             // Un mismo click llega por dos rutas (OnMouseDown + PlayerInteract): sin
             // este guard la carta se jugaba dos veces.
@@ -192,13 +204,16 @@ namespace Code.Cards
             if (NetworkClient.active && !NetworkServer.active)
             {
                 var netSync = player.GetComponent<PlayerNetworkSync>();
-                if (netSync != null)
+                if (netSync == null)
                 {
-                    netSync.RegisterPendingPlay(this);
-                    netSync.CmdPlayCard(Card.dbId, Card.value, Card.suit, isBurned);
-                    gameObject.SetActive(false);
+                    Debug.LogError("[CardInteraction] PlayerNetworkSync faltante en cliente puro. Abortando jugada.");
+                    RestoreToHand();
                     return;
                 }
+                netSync.RegisterPendingPlay(this);
+                netSync.CmdPlayCard(Card.dbId, Card.value, Card.suit, isBurned);
+                gameObject.SetActive(false);
+                return;
             }
 
             // Singleplayer or host: execute directly
@@ -218,6 +233,8 @@ namespace Code.Cards
             gameObject.SetActive(true);
             transform.localPosition = _startPosition;
             transform.localRotation = _startRotation;
+            if (_initialScale != Vector3.zero)
+                transform.localScale = _initialScale;
             if (player != null && player.cardsHandler != null && !player.cardsHandler.Cards.Contains(gameObject))
                 player.cardsHandler.Cards.Add(gameObject);
         }

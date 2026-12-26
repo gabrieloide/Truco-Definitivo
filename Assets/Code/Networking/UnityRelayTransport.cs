@@ -30,6 +30,7 @@ namespace Code.Networking
         // Mirror reserves connectionId 0 for the host's local connection,
         // so remote ids must start at 1 and stay stable for the connection's lifetime.
         private readonly Dictionary<int, UTPConnection> _serverConns = new();
+        private readonly List<KeyValuePair<int, UTPConnection>> _pollConnSnapshot = new();
         private readonly List<int> _removedConnIds = new();
         private int _nextConnectionId = 1;
 
@@ -61,6 +62,12 @@ namespace Code.Networking
 
         public override void ServerStart()
         {
+            if (_serverDriver.IsCreated)
+                ServerStop();
+
+            _serverConns.Clear();
+            _nextConnectionId = 1;
+
             _serverDriver = CreateDriver(ref HostRelayData);
             _serverPipeline = _serverDriver.CreatePipeline(
                 typeof(FragmentationPipelineStage), typeof(ReliableSequencedPipelineStage));
@@ -69,6 +76,7 @@ namespace Code.Networking
             {
                 Debug.LogError("[UnityRelayTransport] Server bind failed.");
                 _serverDriver.Dispose();
+                _serverConns.Clear();
                 return;
             }
             _serverDriver.Listen();
@@ -120,13 +128,29 @@ namespace Code.Networking
 
         public override void ClientConnect(string address)
         {
+            if (_clientDriver.IsCreated)
+                ClientDisconnect();
+
             _clientConnected = false;
             _clientDriver = CreateDriver(ref ClientRelayData);
             _clientPipeline = _clientDriver.CreatePipeline(
                 typeof(FragmentationPipelineStage), typeof(ReliableSequencedPipelineStage));
 
-            _clientDriver.Bind(NetworkEndpoint.AnyIpv4);
+            if (_clientDriver.Bind(NetworkEndpoint.AnyIpv4) != 0)
+            {
+                Debug.LogError("[UnityRelayTransport] Client bind failed.");
+                _clientDriver.Dispose();
+                return;
+            }
+
             _clientConn = _clientDriver.Connect(ClientRelayData.Endpoint);
+            if (!_clientConn.IsCreated)
+            {
+                Debug.LogError("[UnityRelayTransport] Client connect failed to create connection.");
+                _clientDriver.Dispose();
+                return;
+            }
+
             Debug.Log($"[NetDiag] t={Time.realtimeSinceStartup:F1}s — Client connecting to Relay (webSocket={ClientRelayData.IsWebSocket == 1}).");
         }
 
@@ -169,19 +193,26 @@ namespace Code.Networking
             _serverDriver.ScheduleUpdate().Complete();
 
             UTPConnection newConn;
-            while ((newConn = _serverDriver.Accept()) != default)
+            while (_serverDriver.IsCreated && (newConn = _serverDriver.Accept()) != default)
             {
                 int id = _nextConnectionId++;
                 _serverConns[id] = newConn;
                 Debug.Log($"[NetDiag] t={Time.realtimeSinceStartup:F1}s — Server accepted connection {id}.");
                 OnServerConnected?.Invoke(id);
+                if (!_serverDriver.IsCreated) return;
             }
 
             _removedConnIds.Clear();
+            _pollConnSnapshot.Clear();
             foreach (var kvp in _serverConns)
+                _pollConnSnapshot.Add(kvp);
+
+            for (int i = 0; i < _pollConnSnapshot.Count; i++)
             {
-                int id = kvp.Key;
-                var conn = kvp.Value;
+                if (!_serverDriver.IsCreated) return;
+
+                int id = _pollConnSnapshot[i].Key;
+                var conn = _pollConnSnapshot[i].Value;
                 if (!conn.IsCreated)
                 {
                     _removedConnIds.Add(id);
@@ -189,17 +220,19 @@ namespace Code.Networking
                 }
 
                 NetworkEvent.Type evt;
-                while ((evt = _serverDriver.PopEventForConnection(conn, out var stream)) != NetworkEvent.Type.Empty)
+                while (_serverDriver.IsCreated && (evt = _serverDriver.PopEventForConnection(conn, out var stream)) != NetworkEvent.Type.Empty)
                 {
                     if (evt == NetworkEvent.Type.Data)
                     {
                         OnServerDataReceived?.Invoke(id, ReadStream(stream), Channels.Reliable);
+                        if (!_serverDriver.IsCreated) return;
                     }
                     else if (evt == NetworkEvent.Type.Disconnect)
                     {
                         Debug.LogWarning($"[NetDiag] t={Time.realtimeSinceStartup:F1}s — Conn {id} disconnected. Reason: {ReadDisconnectReason(ref stream)} (Timeout = no data for 2 min, ClosedByRemote = other side closed, Default = local close)");
                         _removedConnIds.Add(id);
                         OnServerDisconnected?.Invoke(id);
+                        if (!_serverDriver.IsCreated) return;
                         break;
                     }
                 }
@@ -215,7 +248,8 @@ namespace Code.Networking
             _clientDriver.ScheduleUpdate().Complete();
 
             NetworkEvent.Type evt;
-            while ((evt = _clientDriver.PopEventForConnection(_clientConn, out var stream)) != NetworkEvent.Type.Empty)
+            while (_clientDriver.IsCreated && _clientConn.IsCreated &&
+                   (evt = _clientDriver.PopEventForConnection(_clientConn, out var stream)) != NetworkEvent.Type.Empty)
             {
                 switch (evt)
                 {
@@ -223,15 +257,17 @@ namespace Code.Networking
                         _clientConnected = true;
                         Debug.Log($"[NetDiag] t={Time.realtimeSinceStartup:F1}s — Client connected to host.");
                         OnClientConnected?.Invoke();
+                        if (!_clientDriver.IsCreated) return;
                         break;
                     case NetworkEvent.Type.Data:
                         OnClientDataReceived?.Invoke(ReadStream(stream), Channels.Reliable);
+                        if (!_clientDriver.IsCreated) return;
                         break;
                     case NetworkEvent.Type.Disconnect:
                         Debug.LogWarning($"[NetDiag] t={Time.realtimeSinceStartup:F1}s — Disconnected from server. Reason: {ReadDisconnectReason(ref stream)} (Timeout = no data for 2 min, ClosedByRemote = host closed, Default = local close)");
                         _clientConnected = false;
                         OnClientDisconnected?.Invoke();
-                        break;
+                        return;
                 }
             }
         }
@@ -269,6 +305,7 @@ namespace Code.Networking
 
         private static void WriteSegment(ref DataStreamWriter writer, ArraySegment<byte> segment)
         {
+            if (segment.Count <= 0) return;
             var buf = new NativeArray<byte>(segment.Count, Allocator.Temp);
             NativeArray<byte>.Copy(segment.Array, segment.Offset, buf, 0, segment.Count);
             writer.WriteBytes(buf);

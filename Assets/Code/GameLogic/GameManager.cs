@@ -41,6 +41,24 @@ namespace Code.GameLogic
         public PlayerLocal localPlayer; // Referencia al jugador local (asignada manual o dinámicamente)
         public int defaultLocalSeatIndex = 0; // Índice de la silla donde el jugador local debería empezar
 
+        /// <summary>Devuelve el PlayerLocal que pertenece a esta máquina (filtrando isLocalPlayer en multiplayer).</summary>
+        public PlayerLocal GetLocalHumanPlayer()
+        {
+            if (localPlayer != null && localPlayer.isLocalPlayer)
+                return localPlayer;
+
+            var all = FindObjectsByType<PlayerLocal>(FindObjectsSortMode.None);
+            foreach (var p in all)
+            {
+                if (p != null && p.isLocalPlayer)
+                {
+                    localPlayer = p;
+                    return p;
+                }
+            }
+            return null;
+        }
+
         [Header("Prefabs")]
         public GameObject deckPrefab;
         public GameObject playerPrefab;
@@ -235,6 +253,7 @@ namespace Code.GameLogic
 
         public List<NPCPlayer> npcs = new List<NPCPlayer>();
         private int _totalPlayersCount = 0;
+        private bool _isResolvingTrick = false;
 
         private void Update()
         {
@@ -324,7 +343,7 @@ namespace Code.GameLogic
             // Ensure only one DeckCreator exists in the scene to prevent Vira or shuffle desyncs
             DeckCreator deckCreator = EnsureDeckCreator();
 
-            var localPlayer = FindAnyObjectByType<PlayerLocal>();
+            localPlayer = FindAnyObjectByType<PlayerLocal>();
             Debug.Log($"[GameManager] localPlayer inicial buscado en escena = {(localPlayer != null ? localPlayer.name : "NULL")}");
             
             if (localPlayer == null)
@@ -359,6 +378,7 @@ namespace Code.GameLogic
 
             npcs = FindObjectsByType<NPCPlayer>(FindObjectsSortMode.None).ToList();
             allPlayers = FindObjectsByType<Code.Player.Player>(FindObjectsSortMode.None).ToList();
+            localPlayer = GetLocalHumanPlayer();
             Debug.Log($"[GameManager] NPCs encontrados = {npcs.Count}, Players encontrados = {allPlayers.Count}");
 
             if (deckCreator != null && (localPlayer != null || FindAnyObjectByType<Code.Player.Player>() != null))
@@ -508,6 +528,7 @@ namespace Code.GameLogic
             }
 
             allPlayers = FindObjectsByType<Code.Player.Player>(FindObjectsSortMode.None).ToList();
+            localPlayer = GetLocalHumanPlayer();
 
             int occupiedCount = 0;
             for (int i = 0; i < seatMgr.allChairs.Count; i++)
@@ -659,7 +680,7 @@ namespace Code.GameLogic
 
         public void EndTurn()
         {
-            if (isHandResolved || _gameSceneStarted == false) return;
+            if (isHandResolved || !_gameSceneStarted || _isResolvingTrick) return;
 
             // Bloqueamos el turno actual para todos antes de evaluar
             var players = UnityEngine.Object.FindObjectsByType<Code.Player.Player>(UnityEngine.FindObjectsSortMode.None);
@@ -670,11 +691,17 @@ namespace Code.GameLogic
             foreach (var npc in npcs) npc.ResetTurnState();
 
             int cardsPlayed = TableManager.Instance.CardsInTable.Count;
-            int totalExpectedCards = _totalPlayersCount;
-
+            int activeOccupants = 0;
+            if (SeatManager.Instance != null)
+            {
+                foreach (var chair in SeatManager.Instance.allChairs)
+                    if (chair != null && chair.occupant != null) activeOccupants++;
+            }
+            int totalExpectedCards = activeOccupants > 0 ? Mathf.Min(_totalPlayersCount, activeOccupants) : _totalPlayersCount;
 
             if (cardsPlayed >= totalExpectedCards)
             {
+                _isResolvingTrick = true;
                 StartCoroutine(DelayedTrickResolution());
                 return;
             }
@@ -690,13 +717,19 @@ namespace Code.GameLogic
             // Esperar 1.2 segundos para apreciar la última carta jugada
             yield return new WaitForSeconds(1.2f);
 
-            int roundBeforeEvaluation = round;
+            if (isHandResolved)
+            {
+                _isResolvingTrick = false;
+                yield break;
+            }
 
             // Determinar el ganador de la baza (esto dispara HandleTrickResult)
             TableManager.Instance.DetermineHighestCard();
 
             // Esperar para asimilar quién ganó y ver las cartas en mesa
             yield return new WaitForSeconds(TrickResultDelay);
+
+            _isResolvingTrick = false;
 
             // Si la mano ya fue resuelta (alguien ganó), abortamos la transición
             if (isHandResolved)
@@ -773,8 +806,8 @@ namespace Code.GameLogic
                 }
                 else
                 {
-                    var playerLocal = FindAnyObjectByType<PlayerLocal>();
-                    if (playerLocal != null && playerLocal.player != null && playerLocal.player.team == team)
+                    var localPl = GetLocalHumanPlayer();
+                    if (localPl != null && localPl.player != null && localPl.player.team == team)
                     {
                         Code.Core.TrucoAudioService.PlayTrickWon();
                     }
@@ -795,7 +828,7 @@ namespace Code.GameLogic
             {
                 const string suddenDeathMsg = "¡PARDA! LA PRÓXIMA DEFINE LA MANO";
                 if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent(suddenDeathMsg, 3.5f);
-                if (NetworkServer.active)
+                else if (NetworkServer.active)
                     (NetworkManager.singleton as MyNetworkingManager)?.BroadcastHudEvent(suddenDeathMsg, 3.5f);
             }
 
@@ -898,8 +931,8 @@ namespace Code.GameLogic
 
             if (CheckForMatchWinner()) yield break;
 
-            var playerLocal = FindAnyObjectByType<PlayerLocal>();
-            Team humanTeam = (playerLocal != null && playerLocal.player != null) ? playerLocal.player.team : null;
+            var localPl = GetLocalHumanPlayer();
+            Team humanTeam = (localPl != null && localPl.player != null) ? localPl.player.team : null;
 
             if (humanTeam != null && winningTeam == humanTeam)
             {
@@ -916,6 +949,7 @@ namespace Code.GameLogic
 
                 isHandResolved = true;
                 isAnnouncementPending = false;
+                _isResolvingTrick = false;
 
                 // Stop all pending turns immediately
                 foreach (var npc in npcs) npc.ResetTurnState();
@@ -923,8 +957,8 @@ namespace Code.GameLogic
                 foreach (var p in players) p.canPlayCard = false;
                 BroadcastTurnLock();
 
-                var playerLocal = FindAnyObjectByType<PlayerLocal>();
-                Team humanTeam = (playerLocal != null && playerLocal.player != null) ? playerLocal.player.team : null;
+                var localPl = GetLocalHumanPlayer();
+                Team humanTeam = (localPl != null && localPl.player != null) ? localPl.player.team : null;
 
                 Debug.Log($"[GameManager] ¡PARTIDA FINALIZADA! Ganador: {matchWinner.teamName} con {matchWinner.teamScore} puntos.");
 
@@ -941,10 +975,11 @@ namespace Code.GameLogic
                 Code.Persistence.MatchSessionTracker.ClearSession();
 
                 string winnerText = $"¡{matchWinner.teamName.ToUpper()} GANA LA PARTIDA!";
+                int winningTeamIndex = GetTeamIndex(matchWinner);
 
                 if (Mirror.NetworkServer.active)
                 {
-                    (Mirror.NetworkManager.singleton as MyNetworkingManager)?.BroadcastMatchEnded(winnerText);
+                    (Mirror.NetworkManager.singleton as MyNetworkingManager)?.BroadcastMatchEnded(winnerText, winningTeamIndex);
                     StartCoroutine(ShowMatchEndModalAfterDelay(winnerText));
                     return true;
                 }
@@ -963,20 +998,37 @@ namespace Code.GameLogic
         {
             if (teams == null || teams.Count < 2) return;
 
+            isHandResolved = true;
+            isAnnouncementPending = false;
+            _isResolvingTrick = false;
+            StopAllCoroutines();
+
+            foreach (var npc in npcs) npc.ResetTurnState();
+            var players = UnityEngine.Object.FindObjectsByType<Code.Player.Player>(UnityEngine.FindObjectsSortMode.None);
+            foreach (var p in players) p.canPlayCard = false;
+            BroadcastTurnLock();
+
             int winningTeamIndex = (abandonedTeamIndex == 0) ? 1 : 0;
             string winningTeamName = teams[winningTeamIndex].teamName;
             string forfeitMsg = $"PARTIDA TERMINADA: {winningTeamName.ToUpper()} GANA POR ABANDONO";
 
-            if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent(forfeitMsg, 5f);
-
             var netMgr = Mirror.NetworkManager.singleton as MyNetworkingManager;
-            netMgr?.BroadcastHudEvent(forfeitMsg, 5f);
+            if (PlayerHUD.Instance != null)
+            {
+                PlayerHUD.Instance.ShowResponseButtons(false);
+                PlayerHUD.Instance.ShowWaitingResponse(false);
+                PlayerHUD.Instance.NotifyEvent(forfeitMsg, 5f);
+            }
+            else
+            {
+                netMgr?.BroadcastHudEvent(forfeitMsg, 5f);
+            }
 
             teams[winningTeamIndex].teamScore = maxPoints;
             RpcUpdateScores(teams[0].teamScore, teams[1].teamScore, teams[0].roundsWon, teams[1].roundsWon);
 
             string winnerText = $"¡{winningTeamName.ToUpper()} GANA POR ABANDONO!";
-            netMgr?.BroadcastMatchEnded(winnerText);
+            netMgr?.BroadcastMatchEnded(winnerText, winningTeamIndex);
 
             Code.Persistence.MatchSessionTracker.ClearSession();
             StartCoroutine(ShowMatchEndModalAfterDelay(winnerText));
@@ -1061,6 +1113,7 @@ namespace Code.GameLogic
         private void StartNewHand()
         {
             isHandResolved = false;
+            _isResolvingTrick = false;
             round = 0;
             _scorer.ResetForNewHand(teams);
             lastTrickWinnerSeatIndex = -1;

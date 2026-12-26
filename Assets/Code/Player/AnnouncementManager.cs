@@ -54,6 +54,7 @@ namespace Code.Player
         private Code.Player.Team _pausedTrucoAnnouncerTeam;
         private int _pausedTrucoAnnouncerSeat = -1;
         private int _pausedTrucoAcceptAmount;
+        private bool _isProcessingResponse;
 
         [Header("UI Buttons (Legacy - Deprecated)")]
         [SerializeField] private Button acceptButton;
@@ -130,6 +131,7 @@ namespace Code.Player
         public void ResetState()
         {
             _announceState = AnnounceState.None;
+            _isProcessingResponse = false;
             currentAnnouncerTeam = null;
             currentAnnouncerName = "";
             currentAnnouncerSeat = -1;
@@ -537,7 +539,12 @@ namespace Code.Player
             }
             
             RpcAnnounceToAllClients();
-            if (PlayerHUD.Instance != null) PlayerHUD.Instance.RefreshActionButtons(true);
+            if (PlayerHUD.Instance != null)
+            {
+                var localPl = GetLocalPlayerLocal();
+                bool canPlayNow = localPl != null && localPl.player != null && localPl.player.canPlayCard;
+                PlayerHUD.Instance.RefreshActionButtons(canPlayNow);
+            }
 
             // 3.0s para coincidir con la duración de la notificación en pantalla
             yield return new WaitForSeconds(3.0f);
@@ -595,20 +602,37 @@ namespace Code.Player
         /// </summary>
         public void ReceiveAnnounceFromHumanPlayer(AnnounceState state, GameObject playerObj)
         {
+            if (playerObj == null || GameManager.Instance == null || GameManager.Instance.isHandResolved)
+                return;
+
             // Un canto por vez. Con 4 jugadores dos pueden apretar el botón casi
             // simultáneamente: el segundo pisaba currentAnnouncerTeam/currentAnnouncerSeat
             // del primero y la respuesta terminaba apuntando al rival equivocado (o el
             // "No quiero" pagándole al equipo que no era). Se exceptúan los cantos que
             // SON una respuesta: A Ley, y la Flor que anula un Envido en curso.
-            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending)
+            bool isFlorOverEnvido = state == AnnounceState.Flor && _announceState == AnnounceState.Envido;
+            bool isALeyOverEnvido = state == AnnounceState.ALey && _announceState == AnnounceState.Envido;
+            if (GameManager.Instance.isAnnouncementPending)
             {
-                bool isFlorOverEnvido = state == AnnounceState.Flor && _announceState == AnnounceState.Envido;
                 if (state != AnnounceState.ALey && !isFlorOverEnvido) return;
+                if (_isProcessingResponse) return;
             }
+
+            // Envido, Flor y A Ley solo son legales en la primera baza (round == 0).
+            if ((state == AnnounceState.Envido || state == AnnounceState.Flor || state == AnnounceState.ALey)
+                && GameManager.Instance.round > 0)
+                return;
+
+            var plCaller = playerObj.GetComponent<PlayerLocal>();
+            bool isTurnRequired = !isFlorOverEnvido && !isALeyOverEnvido
+                && !(state == AnnounceState.Flor && WasAnnouncementCalledThisHand(AnnounceState.Flor))
+                && !(state == AnnounceState.ALey && WasAnnouncementCalledThisHand(AnnounceState.ALey));
+            if (isTurnRequired && (plCaller == null || plCaller.player == null || !plCaller.player.canPlayCard))
+                return;
 
             // Flor: validación autoritativa contra la mano repartida (haveFlower solo
             // existe en la máquina del dueño) y un solo canto de flor por jugador.
-            string announcerName = playerObj.GetComponent<PlayerLocal>()?.player?.playerName ?? playerObj.name;
+            string announcerName = plCaller?.player?.playerName ?? playerObj.name;
             if ((state == AnnounceState.Flor || state == AnnounceState.ALey)
                 && (!PlayerHandHasFlor(playerObj) || _florSingers.Contains(announcerName)))
                 return;
@@ -637,13 +661,11 @@ namespace Code.Player
                 return;
             }
 
-            if (state == AnnounceState.Truco && GameManager.Instance != null
-                && GameManager.Instance.lastTrucoTeamIndex != 0)
+            if (state == AnnounceState.Truco && GameManager.Instance.lastTrucoTeamIndex != 0)
             {
                 // Only the team that does NOT own the current truco may raise it.
-                var pl = playerObj.GetComponent<PlayerLocal>();
-                var team = pl?.player?.team;
-                int teamIdx = team != null ? GameManager.Instance.teams.IndexOf(team) + 1 : 0;
+                var team = plCaller?.player?.team;
+                int teamIdx = GameManager.Instance.GetTeamIndex(team) + 1;
                 if (teamIdx == GameManager.Instance.lastTrucoTeamIndex) return;
 
                 // Vale Partida is the ceiling.
@@ -687,7 +709,14 @@ namespace Code.Player
             if ((state == AnnounceState.Flor || state == AnnounceState.ALey) && _announceState == AnnounceState.Envido)
             {
                 Debug.Log("[AnnouncementManager] FLOR anula ENVIDO (NPC).");
-                if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent("FLOR ANULA ENVIDO", 2.8f);
+                if (PlayerHUD.Instance != null)
+                {
+                    PlayerHUD.Instance.ShowResponseButtons(false);
+                    PlayerHUD.Instance.ShowWaitingResponse(false);
+                    PlayerHUD.Instance.NotifyEvent("FLOR ANULA ENVIDO", 2.8f);
+                }
+                if (NetworkServer.active)
+                    (NetworkManager.singleton as MyNetworkingManager)?.BroadcastWaitingResponse(-1, "");
                 if (GameManager.Instance != null) GameManager.Instance.pendingEnvidoResolution = false;
                 UpdateEnvidoStakeUI(0, false);
             }
@@ -707,9 +736,25 @@ namespace Code.Player
 
             currentAnnouncerTeam = npcTeam;
 
-            if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent($"¡{npcName.ToUpper()}{teamSuffix.ToUpper()} CANTA {state.ToString().ToUpper()}!", 3.0f);
+            string announceLabel = state.ToString().ToUpper();
+            int sfxLevel = 1;
+            if (state == AnnounceState.Truco)
+            {
+                var trucoAnnounce = GetComponentsInChildren<Announce>().OfType<TrucoAnnouncement>().FirstOrDefault();
+                int lvl = trucoAnnounce != null ? trucoAnnounce.acceptAmount : 0;
+                sfxLevel = Mathf.Max(1, lvl + 1);
+                announceLabel = lvl switch
+                {
+                    1 => "RETRUCO",
+                    2 => "VALE 9",
+                    3 => "VALE PARTIDA",
+                    _ => "TRUCO"
+                };
+            }
 
-            PlayAnnounceSFX(state, 1);
+            if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent($"¡{npcName.ToUpper()}{teamSuffix.ToUpper()} CANTA {announceLabel}!", 3.0f);
+
+            PlayAnnounceSFX(state, sfxLevel);
 
             _announceState = state;
             if (state != AnnounceState.None)
@@ -968,7 +1013,32 @@ namespace Code.Player
         /// extraStones: slider value chosen on the client when re-raising envido.</summary>
         public void ReceiveResponseFromHumanPlayer(string buttonName, GameObject playerObj, int extraStones = 0)
         {
+            if (playerObj == null || GameManager.Instance == null) return;
+            if (!GameManager.Instance.isAnnouncementPending || _announceState == AnnounceState.None || _isProcessingResponse)
+                return;
+
+            if (buttonName != "AcceptButton" && buttonName != "DeclineButton"
+                && buttonName != "MoreAnnounceButton" && buttonName != "EnvidoFirstButton")
+                return;
+
+            // Validar que el emisor pertenece al equipo contrario al anunciante
             var pl = playerObj.GetComponent<PlayerLocal>();
+            var responderTeam = pl?.player?.team;
+            if (currentAnnouncerTeam != null && responderTeam != null)
+            {
+                int announcerIdx = GameManager.Instance.GetTeamIndex(currentAnnouncerTeam);
+                int responderIdx = GameManager.Instance.GetTeamIndex(responderTeam);
+                if (announcerIdx >= 0 && responderIdx == announcerIdx)
+                {
+                    Debug.LogWarning($"[AnnouncementManager] Respuesta rechazada: {playerObj.name} pertenece al mismo equipo del anunciante.");
+                    return;
+                }
+            }
+
+            if (buttonName == "EnvidoFirstButton" && (GameManager.Instance.round > 0 || _announceState != AnnounceState.Truco))
+                return;
+
+            int clampedStones = Mathf.Clamp(extraStones, 0, GameManager.Instance.maxPoints);
             string playerName = pl?.player?.playerName ?? playerObj.name;
 
             // haveFlower solo se setea en la máquina dueña de la mano, así que en el
@@ -977,7 +1047,34 @@ namespace Code.Player
             // PlayerHandHasFlor la recalcula desde la mano repartida (y respeta la flor
             // quemada), que es la única fuente autoritativa acá.
             bool hasFlor = PlayerHandHasFlor(playerObj);
-            ButtonInteract(buttonName, null, playerName, hasFlor, extraStones);
+            ButtonInteract(buttonName, null, playerName, hasFlor, clampedStones);
+        }
+
+        /// <summary>Server-side: if a player reconnects while an announcement is waiting
+        /// for their response, re-send the response buttons so the match doesn't softlock.</summary>
+        public void ResendPendingAnnouncementToReconnectedPlayer(NetworkConnectionToClient conn, int seatIndex)
+        {
+            if (conn == null || GameManager.Instance == null) return;
+
+            var trucoAnnounce = GetComponentsInChildren<Announce>().OfType<TrucoAnnouncement>().FirstOrDefault();
+            if (trucoAnnounce != null && GameManager.Instance.lastTrucoTeamIndex != 0)
+            {
+                (NetworkManager.singleton as MyNetworkingManager)?.BroadcastTrucoState(
+                    GameManager.Instance.lastTrucoTeamIndex, trucoAnnounce.acceptAmount, WasAnnouncementCalledThisHand(AnnounceState.Truco));
+            }
+
+            if (!GameManager.Instance.isAnnouncementPending || _announceState == AnnounceState.None || _isProcessingResponse)
+                return;
+
+            int responderSeat = AnnouncementRouter.GetResponderSeat(currentAnnouncerTeam, currentAnnouncerSeat);
+            if (responderSeat == seatIndex)
+            {
+                var netSync = conn.identity != null ? conn.identity.GetComponent<PlayerNetworkSync>() : null;
+                if (netSync != null)
+                {
+                    ShowResponseTo(netSync);
+                }
+            }
         }
 
         /// <summary>Client-side (via TargetRpc): the server asks this client to respond
@@ -1070,6 +1167,9 @@ namespace Code.Player
         // [Command(requiresAuthority = false)]
         private void ButtonInteract(string buttonName, PlayerLocal dummy, string playerName, bool hasFlor, int extraStones = -1)
         {
+            if (_isProcessingResponse) return;
+            _isProcessingResponse = true;
+
             switch (buttonName)
             {
                 case "AcceptButton":
@@ -1089,6 +1189,7 @@ namespace Code.Player
                     break;
 
                 default:
+                    _isProcessingResponse = false;
                     break;
             }
         }
@@ -1166,6 +1267,8 @@ namespace Code.Player
             // El re-cantor pasa a ser el "anunciante" vigente (importante para resolver un No Quiero)
             var raiserTeam = FindTeamByPlayerName(playerName);
             if (raiserTeam != null) currentAnnouncerTeam = raiserTeam;
+
+            _isProcessingResponse = false;
 
             // Notificar al rival a la derecha del que subió la apuesta.
             RouteAnnouncementToResponder(currentAnnouncerTeam);
@@ -1277,6 +1380,7 @@ namespace Code.Player
             }
 
             _announceState = AnnounceState.None;
+            _isProcessingResponse = false;
             GameManager.Instance.isAnnouncementPending = false;
             PlayerHUD.Instance?.ShowWaitingResponse(false);
             if (NetworkServer.active)
@@ -1349,6 +1453,7 @@ namespace Code.Player
                 UpdateEnvidoStakeUI(0, false);
             }
             _announceState = AnnounceState.None;
+            _isProcessingResponse = false;
             GameManager.Instance.isAnnouncementPending = false;
             PlayerHUD.Instance?.ShowWaitingResponse(false);
             if (NetworkServer.active)
@@ -1372,21 +1477,29 @@ namespace Code.Player
 
         private string GetTeamNameByPlayerName(string playerName)
         {
+            if (GameManager.Instance == null) return playerName;
+
             var allPlayers = GameManager.Instance.allPlayers;
-            foreach (var p in allPlayers)
+            if (allPlayers != null)
             {
-                if (p.playerName == playerName)
+                foreach (var p in allPlayers)
                 {
-                    return p.team != null ? $"{p.playerName} ({p.team.teamName})" : p.playerName;
+                    if (p != null && p.playerName == playerName)
+                    {
+                        return p.team != null ? $"{p.playerName} ({p.team.teamName})" : p.playerName;
+                    }
                 }
             }
             
             var allNpcs = GameManager.Instance.npcs;
-            foreach (var n in allNpcs)
+            if (allNpcs != null)
             {
-                if (n.playerName == playerName)
+                foreach (var n in allNpcs)
                 {
-                    return n.team != null ? $"{n.playerName} ({n.team.teamName})" : n.playerName;
+                    if (n != null && n.playerName == playerName)
+                    {
+                        return n.team != null ? $"{n.playerName} ({n.team.teamName})" : n.playerName;
+                    }
                 }
             }
             
@@ -1466,7 +1579,7 @@ namespace Code.Player
             {
                 PlayerHUD.Instance.NotifyEvent(notifyMsg, 3.0f);
             }
-            if (NetworkServer.active)
+            else if (NetworkServer.active)
             {
                 (NetworkManager.singleton as MyNetworkingManager)?.BroadcastHudEvent(notifyMsg, 3.0f);
             }
@@ -1477,6 +1590,8 @@ namespace Code.Player
             RpcAnnounceToAllClients();
 
             yield return new WaitForSeconds(3.0f);
+
+            _isProcessingResponse = false;
 
             // 3. Enrutar el Envido al equipo rival (el que cantó el Truco original)
             RouteAnnouncementToResponder(currentAnnouncerTeam);
@@ -1512,7 +1627,7 @@ namespace Code.Player
             {
                 PlayerHUD.Instance.NotifyEvent(resumeMsg, 2.8f);
             }
-            if (NetworkServer.active)
+            else if (NetworkServer.active)
             {
                 (NetworkManager.singleton as MyNetworkingManager)?.BroadcastHudEvent(resumeMsg, 2.8f);
             }

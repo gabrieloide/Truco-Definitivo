@@ -20,11 +20,12 @@ namespace Code.Persistence
     public static class MatchSessionTracker
     {
         private const string PrefsKeyMatchSession = "Truco_ActiveMatch_Session";
-        private const double SessionMaxAgeSeconds = 15 * 60; // 15 minutos de vigencia máxima
+        // Alineado con la ventana de reconexión del servidor (60s) más un margen de recarga.
+        private const double SessionMaxAgeSeconds = 90;
 
         public static void SaveSession(string lobbyCode, string playerId, string playerName, bool isHost)
         {
-            if (string.IsNullOrWhiteSpace(lobbyCode)) return;
+            if (string.IsNullOrWhiteSpace(lobbyCode) || isHost) return;
 
             var data = new MatchSessionData
             {

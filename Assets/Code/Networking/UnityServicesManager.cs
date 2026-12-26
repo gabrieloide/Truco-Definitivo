@@ -41,8 +41,9 @@ namespace Code.Networking
 #endif
 
         private ULobby _currentLobby;
-        private float _heartbeatTimer;
+        private float _nextHeartbeatTime;
         private const float k_HeartbeatInterval = 15f;
+        private Task _initTask;
 
         private void Awake()
         {
@@ -53,14 +54,10 @@ namespace Code.Networking
 
         private void Update()
         {
-            if (_currentLobby != null && IsHost)
+            if (_currentLobby != null && IsHost && Time.realtimeSinceStartup >= _nextHeartbeatTime)
             {
-                _heartbeatTimer += Time.deltaTime;
-                if (_heartbeatTimer >= k_HeartbeatInterval)
-                {
-                    _heartbeatTimer = 0f;
-                    _ = SendHeartbeatAsync();
-                }
+                _nextHeartbeatTime = Time.realtimeSinceStartup + k_HeartbeatInterval;
+                _ = SendHeartbeatAsync();
             }
         }
 
@@ -71,20 +68,45 @@ namespace Code.Networking
             if (!string.IsNullOrWhiteSpace(playerName))
                 PlayerName = playerName.Trim();
 
-            if (UnityServices.State == ServicesInitializationState.Initialized) return;
+            if (UnityServices.State == ServicesInitializationState.Initialized &&
+                AuthenticationService.Instance.IsSignedIn)
+                return;
 
-            var options = new InitializationOptions();
-            if (!string.IsNullOrEmpty(playerName))
+            if (_initTask != null && !_initTask.IsCompleted)
             {
-                // Auth profiles only allow [a-zA-Z0-9_-] up to 30 chars; the display
-                // name keeps spaces/accents, only the profile id is sanitized.
-                string profile = System.Text.RegularExpressions.Regex.Replace(playerName, "[^a-zA-Z0-9_-]", "");
-                if (profile.Length > 30) profile = profile.Substring(0, 30);
-                if (!string.IsNullOrEmpty(profile))
-                    options.SetProfile(profile);
+                await _initTask;
+                return;
             }
 
-            await UnityServices.InitializeAsync(options);
+            _initTask = InitializeInternalAsync(PlayerName);
+            try
+            {
+                await _initTask;
+            }
+            catch
+            {
+                _initTask = null;
+                throw;
+            }
+        }
+
+        private async Task InitializeInternalAsync(string playerName)
+        {
+            if (UnityServices.State != ServicesInitializationState.Initialized)
+            {
+                var options = new InitializationOptions();
+                if (!string.IsNullOrEmpty(playerName))
+                {
+                    // Auth profiles only allow [a-zA-Z0-9_-] up to 30 chars; the display
+                    // name keeps spaces/accents, only the profile id is sanitized.
+                    string profile = System.Text.RegularExpressions.Regex.Replace(playerName, "[^a-zA-Z0-9_-]", "");
+                    if (profile.Length > 30) profile = profile.Substring(0, 30);
+                    if (!string.IsNullOrEmpty(profile))
+                        options.SetProfile(profile);
+                }
+
+                await UnityServices.InitializeAsync(options);
+            }
 
             if (!AuthenticationService.Instance.IsSignedIn)
                 await AuthenticationService.Instance.SignInAnonymouslyAsync();
@@ -106,7 +128,7 @@ namespace Code.Networking
             // disconnect): finish leaving first or the service rejects the creation
             // ("player is already a member of a lobby").
             await LeaveLobbyAsync();
-            IsHost = true;
+            IsHost = false;
 
             // 1. Create relay allocation
             Allocation allocation = await RelayService.Instance.CreateAllocationAsync(k_MaxPlayers - 1);
@@ -125,12 +147,13 @@ namespace Code.Networking
                 }
             };
 
-            _currentLobby   = await LobbyService.Instance.CreateLobbyAsync("TrucoRoom", k_MaxPlayers, options);
+            _currentLobby    = await LobbyService.Instance.CreateLobbyAsync("TrucoRoom", k_MaxPlayers, options);
             CurrentLobbyCode = _currentLobby.LobbyCode;
             CurrentLobbyId   = _currentLobby.Id;
+            IsHost           = true;
+            _nextHeartbeatTime = Time.realtimeSinceStartup + k_HeartbeatInterval;
 
             Debug.Log($"[UnityServicesManager] Lobby created. Code: {CurrentLobbyCode}");
-            MatchSessionTracker.SaveSession(CurrentLobbyCode, PlayerId, PlayerName, isHost: true);
             return CurrentLobbyCode;
         }
 
@@ -153,24 +176,42 @@ namespace Code.Networking
             CurrentLobbyCode = _currentLobby.LobbyCode;
             CurrentLobbyId   = _currentLobby.Id;
 
-            // 2. Read relay code from lobby data
-            if (!_currentLobby.Data.TryGetValue(k_RelayCodeKey, out var relayData))
-                throw new Exception("[UnityServicesManager] Lobby data missing relay code.");
+            try
+            {
+                // 2. Read relay code from lobby data
+                if (!_currentLobby.Data.TryGetValue(k_RelayCodeKey, out var relayData))
+                    throw new Exception("[UnityServicesManager] Lobby data missing relay code.");
 
-            string relayJoinCode = relayData.Value;
-            Debug.Log($"[UnityServicesManager] Joining relay: {relayJoinCode}");
+                string relayJoinCode = relayData.Value;
+                Debug.Log($"[UnityServicesManager] Joining relay: {relayJoinCode}");
 
-            // 3. Join relay allocation
-            JoinAllocation joinAllocation = await RelayService.Instance.JoinAllocationAsync(relayJoinCode);
-            UnityRelayTransport.ClientRelayData = joinAllocation.ToRelayServerData(k_ConnectionType);
+                // 3. Join relay allocation
+                JoinAllocation joinAllocation = await RelayService.Instance.JoinAllocationAsync(relayJoinCode);
+                UnityRelayTransport.ClientRelayData = joinAllocation.ToRelayServerData(k_ConnectionType);
 
-            MatchSessionTracker.SaveSession(CurrentLobbyCode, PlayerId, PlayerName, isHost: false);
-            Debug.Log("[UnityServicesManager] Client relay configured.");
+                MatchSessionTracker.SaveSession(CurrentLobbyCode, PlayerId, PlayerName, isHost: false);
+                Debug.Log("[UnityServicesManager] Client relay configured.");
+            }
+            catch
+            {
+                await LeaveLobbyAsync();
+                throw;
+            }
         }
 
         // ─────────────────────── Cleanup ──────────────────────────────────
 
-        public async void LeaveLobby() => await LeaveLobbyAsync();
+        public async void LeaveLobby()
+        {
+            try
+            {
+                await LeaveLobbyAsync();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[UnityServicesManager] LeaveLobby fire-and-forget error: {e.Message}");
+            }
+        }
 
         public async Task LeaveLobbyAsync()
         {
@@ -196,9 +237,21 @@ namespace Code.Networking
 
         private async Task SendHeartbeatAsync()
         {
+            if (_currentLobby == null) return;
+            string lobbyId = _currentLobby.Id;
             try
             {
-                await LobbyService.Instance.SendHeartbeatPingAsync(_currentLobby.Id);
+                await LobbyService.Instance.SendHeartbeatPingAsync(lobbyId);
+            }
+            catch (LobbyServiceException e) when (e.Reason == LobbyExceptionReason.LobbyNotFound)
+            {
+                Debug.LogWarning($"[UnityServicesManager] Heartbeat: lobby {lobbyId} ya no existe. Limpiando estado.");
+                if (_currentLobby != null && _currentLobby.Id == lobbyId)
+                {
+                    _currentLobby = null;
+                    CurrentLobbyCode = null;
+                    CurrentLobbyId = null;
+                }
             }
             catch (Exception e)
             {

@@ -110,6 +110,8 @@ public class MyNetworkingManager : NetworkManager
         // when actually coming back from the game scene.
         if (UnityEngine.SceneManagement.SceneManager.GetActiveScene().name != "MainMenu")
             UnityEngine.SceneManagement.SceneManager.LoadScene("MainMenu");
+        else
+            Code.UI.MainMenuController.Instance?.OnDisconnectedFromLobby();
     }
 
     public override void OnServerAddPlayer(NetworkConnectionToClient conn)
@@ -299,12 +301,15 @@ public class MyNetworkingManager : NetworkManager
     /// so broadcasts go through a single player object to avoid N-times duplication.</summary>
     private PlayerNetworkSync AnyPlayerSync()
     {
+        PlayerNetworkSync fallback = null;
         foreach (var conn in NetworkServer.connections.Values)
         {
             var ns = conn.identity != null ? conn.identity.GetComponent<PlayerNetworkSync>() : null;
-            if (ns != null) return ns;
+            if (ns == null) continue;
+            if (conn.isReady) return ns;
+            if (fallback == null) fallback = ns;
         }
-        return null;
+        return fallback;
     }
 
     /// <summary>Broadcasts score + rounds to all clients.</summary>
@@ -377,9 +382,9 @@ public class MyNetworkingManager : NetworkManager
     }
 
     /// <summary>Match over: every pure client shows the rematch/exit modal.</summary>
-    public void BroadcastMatchEnded(string winnerText)
+    public void BroadcastMatchEnded(string winnerText, int winningTeamIndex = -1)
     {
-        AnyPlayerSync()?.RpcMatchEnded(winnerText);
+        AnyPlayerSync()?.RpcMatchEnded(winnerText, winningTeamIndex);
     }
 
     /// <summary>Host only: reloads GameScene for everyone. The scene objects
@@ -503,9 +508,20 @@ public class MyNetworkingManager : NetworkManager
         _pendingReconnections[session.playerId] = session;
         _pendingBySeat[session.seatIndex] = session;
 
+        // Liberar la silla en el servidor para que al reconectar RequestSeat pueda volver a ocuparla
+        if (SeatManager.Instance != null && session.seatIndex >= 0 && session.seatIndex < SeatManager.Instance.allChairs.Count)
+        {
+            var chair = SeatManager.Instance.allChairs[session.seatIndex];
+            if (chair != null && chair.occupant == conn.identity.gameObject)
+            {
+                chair.occupant = null;
+                chair.isOccupied = false;
+            }
+        }
+
         string discMsg = $"¡{session.playerName.ToUpper()} SE HA DESCONECTADO! ESPERANDO RECONEXIÓN (60s)...";
         if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent(discMsg, 5f);
-        BroadcastHudEvent(discMsg, 5f);
+        else BroadcastHudEvent(discMsg, 5f);
 
         session.timeoutCoroutine = StartCoroutine(ReconnectionTimeoutRoutine(session, 60f));
     }
@@ -521,7 +537,7 @@ public class MyNetworkingManager : NetworkManager
 
             string expiredMsg = $"TIEMPO DE ESPERA AGOTADO: {session.playerName.ToUpper()} HA ABANDONADO.";
             if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent(expiredMsg, 5f);
-            BroadcastHudEvent(expiredMsg, 5f);
+            else BroadcastHudEvent(expiredMsg, 5f);
 
             if (GameManager.Instance != null)
             {
@@ -549,11 +565,6 @@ public class MyNetworkingManager : NetworkManager
                     break;
                 }
             }
-        }
-
-        if (session == null && _pendingBySeat.Count > 0)
-        {
-            session = _pendingBySeat.Values.FirstOrDefault();
         }
 
         if (session == null)
@@ -585,8 +596,9 @@ public class MyNetworkingManager : NetworkManager
         if (session.seatIndex >= 0 && session.seatIndex < seatMgr.allChairs.Count)
         {
             var chair = seatMgr.allChairs[session.seatIndex];
-            chair.occupant = conn.identity.gameObject;
-            chair.isOccupied = true;
+            // Asegurar que la silla esté libre antes de llamar RequestSeat (que retorna si isOccupied == true)
+            chair.occupant = null;
+            chair.isOccupied = false;
             seatMgr.RequestSeat(conn.identity.gameObject, chair);
         }
 
@@ -601,20 +613,26 @@ public class MyNetworkingManager : NetworkManager
             }
         }
 
-        // 3. Re-añadir al GameManager
+        // 3. Re-añadir al GameManager y restaurar estado de turno autoritativo en el servidor
+        bool isMyTurn = (gameMgr.currentPlayerTurn == session.seatIndex) && !gameMgr.isAnnouncementPending && !gameMgr.isHandResolved;
         var playerLocal = conn.identity.GetComponent<PlayerLocal>();
         if (playerLocal != null)
         {
             if (playerLocal.player != null)
             {
                 playerLocal.player.playerName = session.playerName;
+                playerLocal.player.canPlayCard = isMyTurn;
                 if (session.teamIndex >= 0 && session.teamIndex < gameMgr.teams.Count)
                     playerLocal.player.team = gameMgr.teams[session.teamIndex];
             }
             gameMgr.AddPlayerToServer(playerLocal);
         }
 
-        // 4. Enviar mano al cliente reconectado
+        // 4. Enviar info de equipo y mano al cliente reconectado
+        string t1Name = gameMgr.teams.Count > 0 ? gameMgr.teams[0].teamName : "";
+        string t2Name = gameMgr.teams.Count > 1 ? gameMgr.teams[1].teamName : "";
+        netSync.TargetSyncPlayerInfo(conn, session.playerName, Mathf.Clamp(session.teamIndex, 0, 1), t1Name, t2Name);
+
         var cardDataList = session.cardsInHand.Select(c => CardNetData.From(c)).ToList();
         netSync.TargetReceiveHand(conn, cardDataList);
 
@@ -636,6 +654,7 @@ public class MyNetworkingManager : NetworkManager
 
         netSync.TargetSyncReconnectedState(
             conn,
+            session.seatIndex,
             gameMgr.round,
             s1Score,
             s2Score,
@@ -665,9 +684,13 @@ public class MyNetworkingManager : NetworkManager
             }
         }
 
+        // 6.5. Reenviar estado de Truco / botones de respuesta si hay un canto pendiente
+        var announceMgr = FindAnyObjectByType<AnnouncementManager>();
+        announceMgr?.ResendPendingAnnouncementToReconnectedPlayer(conn, session.seatIndex);
+
         // 7. Notificar a todos
         string reconMsg = $"¡{session.playerName.ToUpper()} SE HA RECONECTADO A LA PARTIDA!";
         if (PlayerHUD.Instance != null) PlayerHUD.Instance.NotifyEvent(reconMsg, 4f);
-        BroadcastHudEvent(reconMsg, 4f);
+        else BroadcastHudEvent(reconMsg, 4f);
     }
 }

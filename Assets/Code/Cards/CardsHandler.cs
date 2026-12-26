@@ -27,13 +27,11 @@ namespace Code.Cards
         public List<Card> InitialHand = new List<Card>();
 
 
-        private void Awake()
+        private void Start()
         {
-            Cursor.SetCursor(mouseOutTexture, Vector2.zero, CursorMode.Auto);
-
-            if (cardPrefab == null)
-            {
-            }
+            var pl = GetComponent<PlayerLocal>();
+            if (pl == null || pl.isLocalPlayer)
+                Cursor.SetCursor(mouseOutTexture, Vector2.zero, CursorMode.Auto);
         }
 
         private void OnEnable()

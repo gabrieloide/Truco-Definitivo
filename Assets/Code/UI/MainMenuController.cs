@@ -697,6 +697,18 @@ namespace Code.UI
             ShowScreen(_screenPlay);
         }
 
+        /// <summary>Llamado por MyNetworkingManager.OnClientDisconnect cuando el cliente
+        /// se desconecta estando todavía en la pantalla de lobby (ej. el host cerró la sala).</summary>
+        public void OnDisconnectedFromLobby()
+        {
+            if (_screenLobby != null && _screenLobby.style.display == DisplayStyle.Flex)
+            {
+                MatchSessionTracker.ClearSession();
+                ShowScreen(_screenPlay);
+                ShowStatus(_lblPlayStatus, "Se cerró la conexión con la sala.");
+            }
+        }
+
         private void HandleReadyState()
         {
             // For now, ready state is just visual. Could add SyncVar later.

@@ -38,16 +38,15 @@ namespace Code.Cards
         private void Awake()
         {
             _originalScale = transform.localScale;
+            _visualTransform = transform.childCount > 0 ? transform.GetChild(0) : transform;
         }
+
+        private Sequence _dealSequence;
 
         private void Start()
         {
-            // Always try to animate the first child (which holds the visual mesh or canvas)
-            // so the root (which holds the BoxCollider) never moves, preventing oscillation.
-            if (transform.childCount > 0)
-                _visualTransform = transform.GetChild(0);
-            else
-                _visualTransform = transform; // Fallback, but will cause oscillation
+            if (_visualTransform == null)
+                _visualTransform = transform.childCount > 0 ? transform.GetChild(0) : transform;
 
             var renderer = GetComponentInChildren<Renderer>(true);
             if (renderer != null)
@@ -63,6 +62,7 @@ namespace Code.Cards
 
         private void KillAllTweens()
         {
+            _dealSequence?.Kill();
             _moveTween?.Kill();
             _rotateTween?.Kill();
             _scaleTween?.Kill();
@@ -80,10 +80,10 @@ namespace Code.Cards
             // Empezamos invisible y en escala cero hasta que el delay pase
             transform.localScale = Vector3.zero;
 
-            Sequence dealSeq = DOTween.Sequence();
-            dealSeq.AppendInterval(delay);
+            _dealSequence = DOTween.Sequence();
+            _dealSequence.AppendInterval(delay);
             
-            dealSeq.AppendCallback(() => {
+            _dealSequence.AppendCallback(() => {
                 // Justo cuando empieza el movimiento, colocamos la carta en el mazo (espacio de mundo).
                 transform.position = startWorldPos;
                 transform.rotation = Quaternion.identity;
@@ -95,15 +95,15 @@ namespace Code.Cards
             });
             
             // Escalado progresivo de aparición (Append para que sea el primero después del callback)
-            dealSeq.Append(transform.DOScale(_originalScale, duration).SetEase(Ease.OutBack));
+            _dealSequence.Append(transform.DOScale(_originalScale, duration).SetEase(Ease.OutBack));
             
             // Movimiento local al contenedor de la mano (Join para que ocurra al mismo tiempo que el escalado)
-            dealSeq.Join(transform.DOLocalMove(targetLocalPos, duration).SetEase(Ease.OutQuad));
+            _dealSequence.Join(transform.DOLocalMove(targetLocalPos, duration).SetEase(Ease.OutQuad));
             
             // Rotación local a su lugar en el abanico
-            dealSeq.Join(transform.DOLocalRotateQuaternion(targetLocalRot, duration).SetEase(Ease.OutQuad));
+            _dealSequence.Join(transform.DOLocalRotateQuaternion(targetLocalRot, duration).SetEase(Ease.OutQuad));
             
-            dealSeq.OnComplete(() => onComplete?.Invoke());
+            _dealSequence.OnComplete(() => onComplete?.Invoke());
         }
 
         /// <summary>
@@ -263,13 +263,13 @@ namespace Code.Cards
             transform.localScale = _originalScale;
 
             // 2. Desplazar desde el mazo hacia el lado
-            transform.DOMove(targetPos, duration * 0.5f).SetEase(Ease.OutQuad).OnComplete(() =>
+            _moveTween = transform.DOMove(targetPos, duration * 0.5f).SetEase(Ease.OutQuad).OnComplete(() =>
             {
                 // Disparar sonido del deslizamiento inicial si es necesario
                 onImpact?.Invoke();
 
                 // 3. Voltear (Giro de 180 grados en Y local) para revelar la cara
-                transform.DORotateQuaternion(targetRot, duration * 0.5f).SetEase(Ease.OutBack)
+                _rotateTween = transform.DORotateQuaternion(targetRot, duration * 0.5f).SetEase(Ease.OutBack)
                     .OnComplete(() => onComplete?.Invoke());
             });
         }

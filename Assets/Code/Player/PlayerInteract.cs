@@ -7,7 +7,9 @@ namespace Code.Player
 {
     public class PlayerInteract : MonoBehaviour
     {
-        public bool isLocalPlayer = true;
+        private PlayerLocal _playerLocal;
+        public bool isLocalPlayer => _playerLocal == null || _playerLocal.isLocalPlayer;
+
         [Header("Interaction Settings")]
         public float interactRange = 10f; // Increased range
         public LayerMask interactableLayer;
@@ -159,17 +161,25 @@ namespace Code.Player
 
         private void Awake()
         {
+            _playerLocal = GetComponent<PlayerLocal>();
             _inputActions = new InputSystem_Actions();
         }
 
         private void OnEnable()
         {
-            _inputActions.Enable();
+            _inputActions?.Enable();
         }
 
         private void OnDisable()
         {
-            _inputActions.Disable();
+            _inputActions?.Disable();
+        }
+
+        private void OnDestroy()
+        {
+            _inputActions?.Disable();
+            _inputActions?.Dispose();
+            _inputActions = null;
         }
 
         private void PerformInteraction()

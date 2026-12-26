@@ -287,13 +287,8 @@ namespace Code.Player
 
             if (_stonesSlider != null)
             {
-                _stonesSlider.RegisterValueChangedCallback(evt => {
-                    if (_sliderLabel != null) _sliderLabel.text = $"+{evt.newValue} {(evt.newValue == 1 ? "PIEDRA" : "PIEDRAS")}";
-                    if (AudioManager.Instance != null)
-                    {
-                        AudioManager.Instance.PlaySFX("slider_tick_pop");
-                    }
-                });
+                _stonesSlider.UnregisterValueChangedCallback(OnStonesSliderChanged);
+                _stonesSlider.RegisterValueChangedCallback(OnStonesSliderChanged);
             }
 
             // Hierarchy Modal
@@ -396,12 +391,22 @@ namespace Code.Player
             CleanupButton(_cardPlayBtn, OnCardPlayClicked);
             CleanupButton(_cardBurnBtn, OnCardBurnClicked);
             CleanupButton(_cardCancelBtn, OnCardCancelClicked);
+            _stonesSlider?.UnregisterValueChangedCallback(OnStonesSliderChanged);
 
             GameManager.OnTurnStarted -= HandleTurnStarted;
             GameManager.OnScoreChanged -= UpdateScore;
             TrucoEvents.OnNotificationMessage -= NotifyEvent;
             TrucoEvents.OnScoresUpdated -= UpdateScore;
             SceneManager.sceneLoaded -= OnSceneLoaded;
+        }
+
+        private void OnStonesSliderChanged(ChangeEvent<int> evt)
+        {
+            if (_sliderLabel != null) _sliderLabel.text = $"+{evt.newValue} {(evt.newValue == 1 ? "PIEDRA" : "PIEDRAS")}";
+            if (AudioManager.Instance != null)
+            {
+                AudioManager.Instance.PlaySFX("slider_tick_pop");
+            }
         }
 
         private void HandleTurnStarted(int index, GameObject occupant)
@@ -421,14 +426,15 @@ namespace Code.Player
             ShowWaitingResponse(false);
             UpdateTurnState(isMyTurn, playerName);
 
-            // Mostrar aviso visual del turno
+            // Mostrar aviso visual local del turno (no usar NotifyEvent para no reenviar
+            // "¡TU TURNO!" del host a los clientes remotos; los clientes reciben su turno en RpcSetTurn).
             if (isMyTurn)
             {
-                NotifyEvent("¡TU TURNO!", 2.2f);
+                NotifyEventLocal("¡TU TURNO!", 2.2f);
             }
             else
             {
-                NotifyEvent($"TURNO DE: {playerName.ToUpper()}", 2.2f);
+                NotifyEventLocal($"TURNO DE: {playerName.ToUpper()}", 2.2f);
             }
         }
 
@@ -913,51 +919,14 @@ namespace Code.Player
             }
         }
 
-        public void PauseMenuButton() =>
-            FindAnyObjectByType<PlayerControllers>().PauseMenu(new InputAction.CallbackContext());
+        public void PauseMenuButton() => TogglePauseMenu();
 
         public void ChangeCurrentTurnText(bool yourTurn)
         {
             // Handled via events
         }
 
-        public void LeaveNetworkButton()
-        {
-            if (NetworkServer.active && NetworkClient.isConnected)
-            {
-                NetworkManager.singleton.StopHost();
-            }
-            else if (NetworkClient.isConnected)
-            {
-                NetworkManager.singleton.StopClient();
-            }
-            else if (NetworkServer.active)
-            {
-                NetworkManager.singleton.StopServer();
-            }
-
-            if (GameManager.Instance != null)
-            {
-                Destroy(GameManager.Instance.gameObject);
-            }
-
-            var localPlayer = FindAnyObjectByType<PlayerLocal>();
-            if (localPlayer != null)
-            {
-                Destroy(localPlayer.gameObject);
-            }
-
-            var debugCommands = FindAnyObjectByType<DebugCommands>();
-            if (debugCommands != null)
-            {
-                Destroy(debugCommands.gameObject);
-            }
-
-            Destroy(gameObject);
-
-            SceneChanger.Instance?.ChangeScene("MainMenu");
-            SceneManager.LoadScene("MainMenu");
-        }
+        public void LeaveNetworkButton() => ConfirmQuitGame();
 
         private void UpdateLocalPlayerTeam() => RefreshTeamLabel();
 

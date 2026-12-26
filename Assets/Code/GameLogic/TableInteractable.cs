@@ -12,8 +12,11 @@ namespace Code.GameLogic
 
         public void Interact(GameObject interactor)
         {
+            if (interactor == null) return;
             var playerLocal = interactor.GetComponent<PlayerLocal>();
-            if (playerLocal == null) return;
+            if (playerLocal == null || !playerLocal.isLocalPlayer) return;
+            if (playerLocal.player == null || !playerLocal.player.canPlayCard) return;
+            if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending) return;
 
             if (playerLocal.selectedCardInteraction != null)
             {

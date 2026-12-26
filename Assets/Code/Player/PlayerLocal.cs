@@ -12,9 +12,7 @@ namespace Code.Player
     {
         // In singleplayer these are always true.
         // In multiplayer: PlayerNetworkSync (NetworkBehaviour) provides the authoritative values.
-        // NetworkClient.active guard: in singleplayer the prefab still carries an
-        // unspawned PlayerNetworkSync whose isLocalPlayer would always be false.
-        public bool isLocalPlayer => (_netSync != null && NetworkClient.active) ? _netSync.isLocalPlayer : true;
+        public bool isLocalPlayer => (_netSync != null && (NetworkClient.active || NetworkServer.active)) ? _netSync.isLocalPlayer : true;
         public bool isServer      => !NetworkClient.active || NetworkServer.active;
 
         private Code.Networking.PlayerNetworkSync _netSync;
@@ -70,8 +68,8 @@ namespace Code.Player
             while (GameManager.Instance == null)
                 yield return null;
 
+            GameManager.Instance.localPlayer = this;
             GameManager.Instance.AddPlayerToServer(this);
-            CmdRequestPlayerFromServer();
         }
 
 
@@ -81,76 +79,6 @@ namespace Code.Player
                 return;
 
             InitializedHand();
-
-            if (FindAnyObjectByType<PlayerHUD>() == null)
-                return;
-            if (player == null)
-                return;
-
-            PlayerHUD.Instance.ChangeCurrentTurnText(player.canPlayCard);
-        }
-
-        // [Command]
-        private void CmdRequestPlayerFromServer()
-        {
-
-            // Check if GameManager.Instance is null
-            if (GameManager.Instance == null)
-            {
-                Debug.LogError("GameManager.Instance is null");
-                return;
-            }
-
-            // Check if serverPlayers is null
-            if (GameManager.Instance.serverPlayers == null)
-            {
-                Debug.LogError("GameManager.Instance.serverPlayers is null");
-                return;
-            }
-
-            foreach (var localPlayer in GameManager.Instance.serverPlayers)
-            {
-                // Check if localPlayer is null
-                if (localPlayer == null)
-                {
-                    Debug.LogError("localPlayer is null");
-                    continue;
-                }
-
-                // Check if player component is null
-                if (localPlayer.player == null)
-                {
-                    Debug.LogError($"player component is null for localPlayer");
-                    continue;
-                }
-
-
-                string teamName = (localPlayer.player.team != null) ? localPlayer.player.team.teamName : "";
-                RpcServerPlayerToClient(localPlayer, localPlayer.player.playerName, teamName);
-            }
-        }
-
-
-        // [ClientRpc]
-        private void RpcServerPlayerToClient(PlayerLocal localPlayer, string playerName, string teamName)
-        {
-            if (isServer)
-                return;
-
-
-            //debug player name and team name
-
-            GameManager.Instance.serverPlayers.Add(localPlayer);
-            player.playerName = playerName;
-            
-            if (player.team == null)
-            {
-                player.team = new Team(teamName);
-            }
-            else
-            {
-                player.team.teamName = teamName;
-            }
         }
 
         private void InitializedHand()
@@ -159,19 +87,14 @@ namespace Code.Player
 
             if (s.name != "GameScene") return;
 
-            GameManager.Instance.isGameScene = true;
-            cardsHandler.enabled = true;
-        }
-
-        // public override void OnStopClient()
-        // {
-        //     Destroy(gameObject);
-        // }
-
-        // [TargetRpc]
-        public void RpcRequestChangeTurn(/*NetworkConnection conn,*/ bool turn)
-        {
-            player.canPlayCard = turn;
+            if (GameManager.Instance != null)
+            {
+                GameManager.Instance.isGameScene = true;
+                if (GameManager.Instance.localPlayer == null)
+                    GameManager.Instance.localPlayer = this;
+            }
+            if (cardsHandler != null)
+                cardsHandler.enabled = true;
         }
     }
 }

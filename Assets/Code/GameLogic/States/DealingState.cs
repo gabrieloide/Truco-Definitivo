@@ -86,6 +86,7 @@ namespace Code.GameLogic.States
                                 Debug.Log($"[DealingState] Repartiendo carta {cards[0].suit} #{cards[0].value} al asiento {currentSeat}");
                                 if (occupant is Code.Player.Player p)
                                 {
+                                    if (p == null) continue;
                                     var ch = p.GetComponent<Code.Cards.CardsHandler>();
                                     if (ch != null) ch.ReceiveSingleCard(cards[0]);
 
@@ -95,6 +96,7 @@ namespace Code.GameLogic.States
                                 }
                                 else if (occupant is Code.Player.NPCPlayer npc)
                                 {
+                                    if (npc == null) continue;
                                     npc.ReceiveSingleCard(cards[0]);
                                 }
                                 
@@ -112,6 +114,7 @@ namespace Code.GameLogic.States
                 {
                     foreach (var p in allPlayers)
                     {
+                        if (p == null) continue;
                         var netSync = p.GetComponent<PlayerNetworkSync>();
                         if (netSync == null || netSync.connectionToClient == null) continue;
                         if (netSync.connectionToClient is LocalConnectionToClient) continue;

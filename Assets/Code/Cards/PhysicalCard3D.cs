@@ -252,29 +252,17 @@ namespace Code.Cards
                 return;
             }
 
-            PlayerLocal interactorPlayer = interactor.GetComponentInParent<PlayerLocal>();
-            if (interactorPlayer == null)
-            {
-                interactorPlayer = FindAnyObjectByType<PlayerLocal>();
-            }
-
-            if (interactorPlayer == null)
-            {
-                Debug.LogError("[PhysicalCard3D] ERROR: No se pudo identificar al jugador que interactúa.");
+            PlayerLocal interactorPlayer = interactor != null ? interactor.GetComponentInParent<PlayerLocal>() : null;
+            if (interactorPlayer == null || !interactorPlayer.isLocalPlayer)
                 return;
-            }
 
             if (owner != null && interactorPlayer == owner)
             {
                 if (GameManager.Instance != null && GameManager.Instance.isAnnouncementPending)
-                {
                     return;
-                }
 
-                if (!owner.player.canPlayCard)
-                {
+                if (owner.player == null || !owner.player.canPlayCard)
                     return;
-                }
 
                 Card cardToPlay = cardReference;
                 if (cardToPlay == null)
@@ -282,16 +270,18 @@ namespace Code.Cards
                     cardToPlay = new Code.GameLogic.Card(cardValue, cardSuit) { dbId = cardDbId };
                 }
 
+                owner.player.canPlayCard = false;
+                if (owner.cardsHandler != null)
+                    owner.cardsHandler.Cards.Remove(gameObject);
+
                 // In multiplayer pure client: route through server Command
                 if (Mirror.NetworkClient.active && !Mirror.NetworkServer.active)
                 {
                     var netSync = owner.GetComponent<Code.Networking.PlayerNetworkSync>();
-                    if (netSync != null)
-                    {
-                        netSync.CmdPlayCard(cardToPlay.dbId, cardToPlay.value, cardToPlay.suit, false);
-                        gameObject.SetActive(false);
-                        return;
-                    }
+                    if (netSync == null) return;
+                    netSync.CmdPlayCard(cardToPlay.dbId, cardToPlay.value, cardToPlay.suit, false);
+                    gameObject.SetActive(false);
+                    return;
                 }
 
                 Code.GameLogic.Architecture.ICommand playCommand = new Code.GameLogic.Architecture.PlayCardCommand(cardToPlay, owner.gameObject, transform.position);

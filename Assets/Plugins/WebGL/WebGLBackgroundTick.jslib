@@ -30,11 +30,11 @@ mergeInto(LibraryManager.library, {
             }, 250);
         }
 
-        function stopTicking() {
+        function stopTicking(shouldResume) {
             if (intervalId === null) return;
             clearInterval(intervalId);
             intervalId = null;
-            if (typeof Browser !== 'undefined' && Browser.mainLoop && Browser.mainLoop.func) {
+            if (shouldResume && typeof Browser !== 'undefined' && Browser.mainLoop && Browser.mainLoop.func) {
                 try {
                     Browser.mainLoop.resume();
                 } catch (e) {
@@ -45,10 +45,17 @@ mergeInto(LibraryManager.library, {
 
         document.addEventListener('visibilitychange', function () {
             if (document.hidden) startTicking();
-            else stopTicking();
+            else stopTicking(true);
         });
 
-        // Algunos navegadores ocultan la página sin visibilitychange al congelarla.
-        window.addEventListener('pagehide', stopTicking);
+        // Algunos navegadores ocultan la página sin visibilitychange al congelarla:
+        // limpiar el intervalo sin reanudar rAF mientras la página se descarga.
+        window.addEventListener('pagehide', function () {
+            stopTicking(false);
+        });
+
+        if (document.hidden) {
+            startTicking();
+        }
     }
 });

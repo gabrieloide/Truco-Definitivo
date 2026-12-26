@@ -36,8 +36,13 @@ namespace Code.GameLogic
         public void Interact(GameObject interactor)
         {
             // Players are always seated — once in a chair there is no standing up
-            // or moving to another one.
-            if (isOccupied) return;
+            // or moving to another one. In multiplayer pure clients, seating is server-authoritative.
+            if (interactor == null || isOccupied) return;
+            if (Mirror.NetworkClient.active && !Mirror.NetworkServer.active) return;
+
+            var playerLocal = interactor.GetComponent<PlayerLocal>();
+            if (playerLocal != null && !playerLocal.isLocalPlayer) return;
+
             if (SeatManager.Instance == null) return;
             if (SeatManager.Instance.GetPlayerSeatIndex(interactor) >= 0) return;
 

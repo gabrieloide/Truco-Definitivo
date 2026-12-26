@@ -9,7 +9,9 @@ namespace Code.Player
 {
     public class CameraManager : MonoBehaviour
     {
-        public bool isLocalPlayer = true;
+        private PlayerLocal _playerLocal;
+        public bool isLocalPlayer => _playerLocal == null || _playerLocal.isLocalPlayer;
+
         [Header("Cinemachine Cameras")]
         public CinemachineCamera vcamSeated;  // The camera looking at the table
         public CinemachineCamera vcamAlternative; // La cámara secundaria de la mesa
@@ -30,22 +32,30 @@ namespace Code.Player
 
         private void Awake()
         {
-            if (isLocalPlayer)
+            _playerLocal = GetComponent<PlayerLocal>();
+            if (!Mirror.NetworkClient.active && !Mirror.NetworkServer.active)
             {
-                if (Instance != null && Instance != this)
-                {
-                }
                 Instance = this;
             }
         }
 
         private void Start()
         {
-            if (!isLocalPlayer)
+            if (isLocalPlayer)
+            {
+                Instance = this;
+            }
+            else
             {
                 if (vcamSeated != null) vcamSeated.gameObject.SetActive(false);
             }
             // Local player: the camera is set by SetSeatedCamera when the seat is assigned.
+        }
+
+        private void OnDestroy()
+        {
+            if (Instance == this)
+                Instance = null;
         }
 
         private void Update()
@@ -110,6 +120,7 @@ namespace Code.Player
         public void SetSeatedCamera(ChairInteractable chair)
         {
             if (!isLocalPlayer) return;
+            Instance = this;
 
             // Determine target camera: Use chair-specific camera if available, otherwise fallback to vcamSeated
             CinemachineCamera targetCamera = (chair != null && chair.virtualCamera != null) ? chair.virtualCamera : vcamSeated;
